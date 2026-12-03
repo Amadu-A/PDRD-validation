@@ -147,7 +147,11 @@ class ResolveEquipment:
                 )
             try:
                 pages = await self.catalog.document_pages(local.source_id)
-                visual = await self.catalog.document_vision_facts(local.source_id)
+                visual = (
+                    ()
+                    if vision_budget.isolated_prompts
+                    else await self.catalog.document_vision_facts(local.source_id)
+                )
                 fact_status, facts, reason = await extract_document_facts(
                     catalog=self.catalog,
                     index=self.fact_index,
@@ -815,7 +819,7 @@ class ResolveEquipment:
                 attempts.append(
                     {"stage": "verify", "code": "verified", "hostname": final_host}
                 )
-                if not identity.manufacturer:
+                if not identity.manufacturer and not vision_budget.isolated_prompts:
                     await self.catalog.register_pending(
                         effective.manufacturer,
                         final_host,
@@ -833,6 +837,11 @@ class ResolveEquipment:
                     document,
                     inspection,
                     trust_status,
+                    **(
+                        {"job_scope": str(vision_budget.job_id)}
+                        if vision_budget.isolated_prompts
+                        else {}
+                    ),
                 )
                 snapshot = replace(
                     snapshot,

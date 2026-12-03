@@ -97,6 +97,7 @@ class StartRequest(BaseModel):
 
     identities: list[IdentityInput] = Field(max_length=1000)
     allow_unverified: bool = False
+    isolated_prompts: bool = False
 
 
 def create_app(
@@ -141,6 +142,7 @@ def create_app(
                 client,
                 config.document_service_url,
                 config.analysis_service_url,
+                prompt_internal_key=config.internal_key.get_secret_value(),
             ),
             limits=SearchLimits(
                 downloads=config.max_downloads,
@@ -305,7 +307,12 @@ def create_app(
             EquipmentIdentity(**item.model_dump()) for item in body.identities
         ]
         try:
-            state = await worker.start(job_id, identities, body.allow_unverified)
+            state = await worker.start(
+                job_id,
+                identities,
+                body.allow_unverified,
+                **({"isolated_prompts": True} if body.isolated_prompts else {}),
+            )
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
         return jsonable_encoder(state)

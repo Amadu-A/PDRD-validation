@@ -17,6 +17,7 @@ from pdrd_analysis_service.transport.http.document_context_routes import (
 from pdrd_analysis_service.transport.http.project_context_routes import (
     router as project_context_router,
 )
+from pdrd_analysis_service.transport.http.prompt_snapshots import mount_prompt_snapshots
 from pdrd_analysis_service.transport.http.routes import (
     router,
 )
@@ -46,6 +47,7 @@ def create_app(
     )
 
     application.state.container = application_container
+    mount_prompt_snapshots(application, settings.prompt_gateway_url)
 
     @application.exception_handler(AnalysisCancelledError)
     async def cancelled_response(

@@ -66,7 +66,9 @@ async def run_search_job(service: "SearchJobService", job_id: UUID) -> None:
     per_model_downloads = dict(checkpoint.get("per_model_downloads") or {})
     phase_usage = dict(checkpoint.get("phase_usage") or {})
     vision = EquipmentVisionBudget(
-        max(0, policy["vision_limit"] - int(checkpoint.get("vision_used") or 0))
+        max(0, policy["vision_limit"] - int(checkpoint.get("vision_used") or 0)),
+        job_id=job_id,
+        isolated_prompts=bool(policy.get("isolated_prompts")),
     )
     vision_used = int(checkpoint.get("vision_used") or 0)
     if checkpoint.get("inflight"):

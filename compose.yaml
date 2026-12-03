@@ -191,10 +191,14 @@ services:
 
     restart: unless-stopped
 
+    tmpfs:
+      - /run/pdrd-prompt-sessions:uid=1000,gid=1000,mode=0700,size=64m
+
     env_file: *app-env-files
 
     environment:
       <<: *api-gateway-environment
+      API_GATEWAY_SESSION_PROMPTS_PATH: /run/pdrd-prompt-sessions/session.sqlite3
       API_GATEWAY_EQUIPMENT_SEARCH__ENABLED: "true"
       API_GATEWAY_EQUIPMENT_SEARCH__BASE_URL: http://equipment-search-service:8601
       API_GATEWAY_EQUIPMENT_SEARCH__INTERNAL_KEY: ${PDRD_EQUIPMENT_INTERNAL_KEY:?PDRD_EQUIPMENT_INTERNAL_KEY must be set in .env}

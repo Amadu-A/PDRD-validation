@@ -5,6 +5,8 @@
 import asyncio
 import json
 from dataclasses import replace
+from email import policy
+from email.parser import BytesParser
 from uuid import uuid4
 
 import fitz
@@ -113,7 +115,22 @@ async def test_spec_retries_status_materializes_all_rows_and_survives_external_t
         calls.append((request.method, request.url.path))
         assert request.headers["X-API-Key"] == "dedicated-test-key"
         if request.method == "POST":
+            assert request.url.path == "/api/v1/extractions"
             assert len(request.headers["Idempotency-Key"]) == 64
+            envelope = f"Content-Type: {request.headers['content-type']}\r\n\r\n"
+            multipart = BytesParser(policy=policy.default).parsebytes(
+                envelope.encode() + await request.aread()
+            )
+            assert {
+                part.get_param("name", header="content-disposition"): part.get_payload(
+                    decode=True
+                )
+                for part in multipart.iter_parts()
+            } == {
+                "file": b"original",
+                "pages": b"26",
+                "project_code": "ПРОЕКТ".encode(),
+            }
             return httpx.Response(202, json={"job_id": jid, "status": "queued"})
         if request.url.path.endswith("result.json"):
             return httpx.Response(

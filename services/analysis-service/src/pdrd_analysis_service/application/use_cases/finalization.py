@@ -33,6 +33,7 @@ from pdrd_analysis_service.application.ports.vision_model import (
     VisionModelError,
     VisionModelOutputBudgetError,
 )
+from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.application.prompts import (
     build_finalization_prompt,
 )
@@ -1115,48 +1116,10 @@ class FinalizeFindings:
                     text_limit=(self.experience_context_limit),
                 )
 
-                prompt += f"""
-
-FINDING-LOCAL NORMATIVE CANDIDATES:
-{local_candidates_json}
-
-КРИТИЧЕСКИ ВАЖНО ДЛЯ FINDING-LOCAL ENRICHMENT:
-
-- в этом batch обрабатывается несколько независимых findings;
-
-- массив normative_candidates внутри каждого объекта
-  FINDING-LOCAL NORMATIVE CANDIDATES относится ТОЛЬКО
-  к finding_id этого же объекта;
-
-- N-source одного finding запрещено использовать
-  для другого finding;
-
-- top-level NORMATIVE CANDIDATES из основной DATA
-  для этого режима намеренно пуст;
-
-- существующие normative_basis внутри finding
-  также относятся только к этому finding;
-
-- названия и номера ГОСТ, СП, ПУЭ, СНиП
-  НЕ пиши в comment и recommendation;
-
-- подтверждённый норматив показывается пользователю
-  отдельно через normative_source_ids,
-  basis и basis_sources;
-
-- comment описывает проблему,
-  recommendation описывает действие;
-
-- если подходящего N нет,
-  candidate всё равно обязательно возвращается
-  как JSON item;
-
-- отсутствие N само по себе НЕ является
-  причиной decision=reject;
-
-- decision=reject допустим только по правилам
-  candidate quality gate из основного prompt.
-""".rstrip()
+                prompt += instruction(
+                    "finalization.normative",
+                    local_candidates_json=local_candidates_json,
+                ).rstrip()
 
             generation = await self.vision_model.generate_json(
                 prompt=prompt,

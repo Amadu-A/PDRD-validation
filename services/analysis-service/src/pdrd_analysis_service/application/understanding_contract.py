@@ -3,6 +3,7 @@
 """Компактный запрос Understanding без удаления полей, фактов или ёмкости массивов."""
 
 from pdrd_analysis_service.application.json_schemas import build_page_facts_schema
+from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.application.prompts import build_page_understanding_prompt
 from pdrd_analysis_service.domain.visual_specification import visual_rows_schema
 
@@ -74,8 +75,7 @@ def build_understanding_contract(
         name for name in ("document_facts", "equipment_identities") if name in fields
     )
     sparse_instruction = (
-        f"В {record_fields} опускай только неизвестные или пустые необязательные атрибуты "
-        "вместо многократного вывода пустых строк и массивов. "
+        instruction("understanding.sparse_fields", record_fields=record_fields)
         if record_fields
         else ""
     )
@@ -86,17 +86,8 @@ def build_understanding_contract(
         max_facts=max_facts,
         max_equipment=max_equipment,
         max_graphical_targets=max_graphical_targets,
-    ) + (
-        "\nКомпактная запись ответа: summary — одно-два коротких предложения; "
-        "objects и labels — короткие уникальные обозначения, connections — отдельные связи. "
-        "Не повторяй развёрнутые описания в нескольких полях. "
-        f"{sparse_instruction}"
-        "Все явно известные значения, идентификаторы, условия scope, таблицы, строки, "
-        "единицы, исполнение, производитель с доказательством и читаемые области "
-        "обязательно сохраняй в соответствующих полях схемы. "
-        "Не объединяй разные объекты, свойства или режимы ради краткости; "
-        "не заменяй дословные доказательства пересказом. "
-        "Не добавляй неизвестные значения для заполнения схемы."
+    ) + instruction(
+        "understanding.compact_response", sparse_instruction=sparse_instruction
     )
     if max_facts > 0 and include_specification_rows:
         # Порядок полей влияет на порядок генерации: строки не должны оставаться
@@ -105,27 +96,5 @@ def build_understanding_contract(
             "specification_rows": fields["specification_rows"],
             **fields,
         }
-        prompt += (
-            "\nЕсли видна графическая спецификация без прочитанной программно таблицы, "
-            "сохрани читаемые строки в specification_rows по группам: system, дословный header, "
-            "его bbox и rows. У строки — position, полное name с материалом/типоразмером, quantity, unit, bbox. "
-            "Остальные непустые столбцы сохраняй в reference, manufacturer, model, article, note. "
-            "system — только тег сети из заголовка. "
-            "header — дословный заголовок группы с этим тегом, не шапка колонок. "
-            "Все bbox — массивы [x_min,y_min,x_max,y_max] в 0..1000. Заголовок группы записывай один раз. "
-            "Не переноси данные соседней строки или другой системы; неизвестную строку не достраивай. "
-            "Строки specification_rows не дублируй в document_facts и equipment_identities: "
-            "D и EQ этих строк будут сформированы программно. В equipment_identities оставь оборудование вне строк. "
-            "Различай количество поставки, длину сети, DN, наружный диаметр, стенку и SDR. "
-            "Позиция спецификации не доказывает связь с участком схемы. "
-            "Непустые столбцы не пересказывай повторно в цитатах и summary. "
-            "При непустом specification_rows массивы document_facts и equipment_identities строго пустые: "
-            "все позиции будут получены из specification_rows. Заголовки, штамп, примечания и сведения "
-            "вне таблицы сохраняй дословно в specification_notes (text,bbox), включая предупреждения и ссылки. "
-            "Начни ответ со specification_rows. Без такой таблицы запиши specification_rows: []."
-        )
-    return (
-        "Ответ запиши компактным JSON в одну строку без отступов и пустых необязательных полей.\n"
-        + prompt,
-        schema,
-    )
+        prompt += instruction("specification.graphical_rows")
+    return instruction("understanding.output_format") + prompt, schema

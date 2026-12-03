@@ -268,6 +268,7 @@ class ResolveProjectContextCache:
         *,
         context_id: UUID,
         enabled: bool,
+        prompt_version: str | None = None,
         pages: tuple[
             ProjectContextTextPage,
             ...,
@@ -304,6 +305,7 @@ class ResolveProjectContextCache:
             chunk_size=self.chunk_size,
             chunk_overlap=self.chunk_overlap,
             cache_schema_version=(self.cache_schema_version),
+            prompt_version=prompt_version,
         )
 
         cache_context_id = project_context_cache_context_id(
@@ -630,6 +632,7 @@ class CreateProjectContext:
             ...,
         ],
         cache_key: str | None = None,
+        prompt_version: str | None = None,
         validation: ProjectContextValidationSnapshot | None = None,
     ) -> ProjectContextInfo:
         """Создаёт cache atomically либо возвращает существующий."""
@@ -661,6 +664,7 @@ class CreateProjectContext:
             context_id=context_id,
             enabled=True,
             pages=pages,
+            prompt_version=prompt_version,
         )
 
         if resolved.cache_key is None:

@@ -15,6 +15,7 @@ from pdrd_analysis_service.application.ports.vision_model import (
     StructuredVisionModel,
     VisionModelOutputBudgetError,
 )
+from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.application.specification_refinement import (
     RefineSpecification,
 )
@@ -321,11 +322,8 @@ class UnderstandPage:
                 )
             if isinstance(content.get("outside_text"), str):
                 extracted_text = content["outside_text"]
-            prompt_suffix = (
-                "\nТекстовая спецификация уже прочитана программно. Анализируй только сведения вне таблицы. "
-                "Не перечисляй её оборудование, строки, количества или параметры повторно. "
-                "Табличные факты D/EQ будут добавлены из исходных столбцов. Области таблиц: "
-                + json.dumps(content.get("table_regions", []), ensure_ascii=False)
+            prompt_suffix = instruction("understanding.non_table") + json.dumps(
+                content.get("table_regions", []), ensure_ascii=False
             )
         max_equipment = 40 if use_equipment_web_search and not tabular else 0
         max_graphical_targets = (

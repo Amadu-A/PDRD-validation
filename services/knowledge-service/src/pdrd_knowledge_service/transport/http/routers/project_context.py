@@ -73,6 +73,11 @@ async def resolve_project_context_cache(
         result = await use_case.execute(
             context_id=request.context_id,
             enabled=request.enabled,
+            **(
+                {"prompt_version": request.prompt_version}
+                if request.prompt_version
+                else {}
+            ),
             pages=tuple(page.to_domain() for page in request.pages),
         )
 
@@ -136,6 +141,11 @@ async def create_project_context(
             enabled=request.enabled,
             pages=tuple(page.to_domain() for page in request.pages),
             cache_key=request.cache_key,
+            **(
+                {"prompt_version": request.prompt_version}
+                if request.prompt_version
+                else {}
+            ),
             validation=(
                 request.validation.to_domain()
                 if request.validation is not None

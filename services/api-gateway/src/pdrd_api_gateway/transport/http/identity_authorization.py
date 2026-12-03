@@ -16,6 +16,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from pdrd_api_gateway.core.identity_proxy_settings import IdentityProxySettings
+from pdrd_api_gateway.infrastructure.session_prompts import PromptStateUnavailable
 
 
 class SectionAccessUnavailable(RuntimeError):
@@ -28,6 +29,9 @@ class VerifiedIdentity:
 
     user_id: UUID
     permissions: frozenset[str]
+    session_id: UUID | None = None
+    session_expires_at: float = 0
+    csrf_token: str = ""
 
 
 def required_permission(
@@ -141,6 +145,25 @@ class IdentityAuthorizer:
         result = await self._identity(request)
         return result if isinstance(result, JSONResponse) else None
 
+    async def active_session_ids(self, owners: list[str]) -> set[str]:
+        """Сверяет временные записи Gateway с серверным сроком и отзывом сессий."""
+        try:
+            async with self._client_factory() as client:
+                result = await client.post(
+                    f"{self._settings.auth_base_url}/internal/v1/auth/active-session-ids",
+                    headers={
+                        "Authorization": "Bearer "
+                        + self._settings.auth_internal_key.get_secret_value()
+                    },
+                    json=owners,
+                )
+            sessions = result.raise_for_status().json()
+            if not isinstance(sessions, list):
+                raise ValueError("Ожидается список действующих сессий.")
+            return {str(UUID(session)) for session in sessions}
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as error:
+            raise PromptStateUnavailable("Проверка срока сессий недоступна.") from error
+
     async def _identity(
         self, request: Request
     ) -> VerifiedIdentity | JSONResponse | None:
@@ -186,7 +209,18 @@ class IdentityAuthorizer:
             return JSONResponse(
                 status_code=503, content={"detail": "Проверка прав недоступна"}
             )
-        identity = VerifiedIdentity(user_id, frozenset(granted))
+        try:
+            identity = VerifiedIdentity(
+                user_id,
+                frozenset(granted),
+                UUID(body["session_id"]) if body.get("session_id") else None,
+                float(body.get("session_expires_at", 0)),
+                str(body.get("csrf_token") or ""),
+            )
+        except (TypeError, ValueError):
+            return JSONResponse(
+                status_code=503, content={"detail": "Проверка сессии недоступна"}
+            )
         request.state.verified_identity = identity
         request.state.identity_user_id = user_id
         return identity

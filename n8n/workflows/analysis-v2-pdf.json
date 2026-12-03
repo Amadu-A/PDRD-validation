@@ -119,7 +119,7 @@
         "sendBody": true,
         "contentType": "raw",
         "rawContentType": "application/json",
-        "body": "={{ JSON.stringify({ context_id: $('POST /analysis/v2/pdf').first().json.body?.document_id, enabled: $('Compact PDF Metadata').first().json.explanatory_note_context?.enabled ?? false, pages: ($('Compact PDF Metadata').first().json.explanatory_note_context?.pages ?? []).map((page) => ({ page_number: page.page_number, text: page.text })) }) }}",
+        "body": "={{ JSON.stringify({ prompt_version: $('POST /analysis/v2/pdf').first().json.body?.project_context_prompt_version ?? null, context_id: $('POST /analysis/v2/pdf').first().json.body?.document_id, enabled: $('Compact PDF Metadata').first().json.explanatory_note_context?.enabled ?? false, pages: ($('Compact PDF Metadata').first().json.explanatory_note_context?.pages ?? []).map((page) => ({ page_number: page.page_number, text: page.text })) }) }}",
         "options": {
           "timeout": 90000
         }
@@ -146,6 +146,15 @@
         "body": "={{ JSON.stringify({ enabled: $('Compact PDF Metadata').first().json.explanatory_note_context?.enabled ?? false, pages: ($('Compact PDF Metadata').first().json.explanatory_note_context?.pages ?? []).map((page) => ({ page_number: page.page_number, text: page.text })), cached_validation: $('Resolve Project Context Cache').first().json.cache_hit ? ($('Resolve Project Context Cache').first().json.validation ?? null) : null }) }}",
         "options": {
           "timeout": 600000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "d5b2aa6e-09c6-4d35-8e93-590b736817d5",
@@ -165,7 +174,7 @@
         "sendBody": true,
         "contentType": "raw",
         "rawContentType": "application/json",
-        "body": "={{ JSON.stringify({ context_id: $('Resolve Project Context Cache').first().json.context_id, enabled: $json.enabled ?? false, cache_key: $('Resolve Project Context Cache').first().json.cache_key ?? null, validation: { enabled: $json.enabled ?? false, pages_count: $json.pages_count ?? 0, classifications: $json.classifications ?? [], warnings: $json.warnings ?? [] }, pages: ($('Compact PDF Metadata').first().json.explanatory_note_context?.pages ?? []).map((page) => ({ page_number: page.page_number, text: page.text })) }) }}",
+        "body": "={{ JSON.stringify({ prompt_version: $('POST /analysis/v2/pdf').first().json.body?.project_context_prompt_version ?? null, context_id: $('Resolve Project Context Cache').first().json.context_id, enabled: $json.enabled ?? false, cache_key: $('Resolve Project Context Cache').first().json.cache_key ?? null, validation: { enabled: $json.enabled ?? false, pages_count: $json.pages_count ?? 0, classifications: $json.classifications ?? [], warnings: $json.warnings ?? [] }, pages: ($('Compact PDF Metadata').first().json.explanatory_note_context?.pages ?? []).map((page) => ({ page_number: page.page_number, text: page.text })) }) }}",
         "options": {
           "timeout": 900000,
           "batching": {
@@ -317,6 +326,15 @@
         "body": "={{ JSON.stringify({ document_id: $json.document_id, items: $json.items.map((item) => ({ use_document_context: item.use_document_context, use_equipment_web_search: item.use_equipment_web_search, page_number: item.page_number, heuristic_page_type: item.heuristic_page_type, extracted_text: item.extracted_text, equipment_specification: ($('Document Extract PDF').first().json.pages ?? []).find((page) => Number(page.page_number) === Number(item.page_number))?.equipment_specification ?? null, image_base64: ($('Document Extract PDF').first().json.pages ?? []).find((page) => Number(page.page_number) === Number(item.page_number))?.image_base64 ?? '' })) }) }}",
         "options": {
           "timeout": 3300000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "396791ba-1c47-4c90-96f9-68e396d0672f",
@@ -372,6 +390,15 @@
         "body": "={{ JSON.stringify(Object.assign({}, $json, { items: $json.items.map((item) => ({ page_number: item.page_number, extracted_text: item.extracted_text, page_facts: item.page_facts, image_base64: ($('Document Extract PDF').first().json.pages ?? []).find((page) => Number(page.page_number) === Number(item.page_number))?.image_base64 ?? '' })) })) }}",
         "options": {
           "timeout": 3300000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "5a100000-0000-4000-8000-000000000005",
@@ -408,6 +435,15 @@
         "body": "={{ JSON.stringify({ page_facts: $json.facts, extracted_text: $json.expanded.page.text }) }}",
         "options": {
           "timeout": 1800000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "12085b4a-1aee-40f3-b3e5-9f23658d3e20",
@@ -470,6 +506,15 @@
         "body": "={{ JSON.stringify({ extracted_text: $('Technical Assignment First Pass').all()[$itemIndex].json.expanded.page.text, sources: $json.sources ?? [] }) }}",
         "options": {
           "timeout": 1800000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "01d68745-1412-4a41-b31e-dfade6056fef",
@@ -491,6 +536,15 @@
         "body": "={{ JSON.stringify({ section_id: $('POST /analysis/v2/pdf').first().json.body?.normative_section_id ?? null, page_facts: $('Technical Assignment First Pass').all()[$itemIndex].json.facts, extracted_text: $('Technical Assignment First Pass').all()[$itemIndex].json.expanded.page.text, project_context_texts: $('Augment Project Context').all()[$itemIndex].json.project_context_texts ?? [] }) }}",
         "options": {
           "timeout": 1800000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "8809df58-5c8e-4675-91ff-81e7f960c79b",
@@ -608,6 +662,15 @@
         "body": "={{ JSON.stringify({ document_id: $json.document_id, context_encoding: $json.context_encoding, context_pool: $json.context_pool, context_refs: $json.context_refs, normative_corpus: (() => { const body = $('POST /analysis/v2/pdf').first().json.body ?? {}; const ids = Array.isArray(body.normative_document_ids) ? body.normative_document_ids : JSON.parse(body.normative_document_ids || '[]'); return body.normative_section_id ? { section_id: body.normative_section_id, document_ids: ids, generation_ids: typeof body.normative_generation_ids === 'string' ? JSON.parse(body.normative_generation_ids || '{}') : (body.normative_generation_ids ?? {}) } : null; })(), items: $json.items.map((item) => ({ page_number: item.page_number, extracted_text: item.extracted_text, project_context_sources: item.project_context_sources, page_facts: item.page_facts, normative_sources: item.normative_sources, technical_assignment_sources: item.technical_assignment_sources, conflict_candidates: item.conflict_candidates, user_package_sources: item.user_package_sources, document_context_sources: item.document_context_sources, image_base64: ($('Document Extract PDF').first().json.pages ?? []).find((page) => Number(page.page_number) === Number(item.page_number))?.image_base64 ?? '', normative_system_prompt: item.normative_system_prompt })) }) }}",
         "options": {
           "timeout": 3300000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "4abeef13-13e8-481e-b3d4-6cf9a536fdf1",
@@ -768,6 +831,15 @@
         "body": "={{ JSON.stringify({ document_id: $json.document_id, normative_corpus: (() => { const b = $('POST /analysis/v2/pdf').first().json.body; return {section_id: b.normative_section_id, document_ids: typeof b.normative_document_ids === 'string' ? JSON.parse(b.normative_document_ids) : b.normative_document_ids, generation_ids: typeof b.normative_generation_ids === 'string' ? JSON.parse(b.normative_generation_ids || '{}') : (b.normative_generation_ids || {})}; })(), items: $json.items.map((item) => ({ page_number: item.page_number, request: { findings: item.request.findings, experience_by_finding: item.request.experience_by_finding, normative_candidates: item.request.normative_candidates, normative_candidates_by_finding: item.request.normative_candidates_by_finding } })) }) }}",
         "options": {
           "timeout": 3300000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "6d35b3ed-a71d-4d80-bb2f-41f830120da9",
@@ -809,7 +881,7 @@
     },
     {
       "parameters": {
-        "jsCode": "return [{ json: $('Aggregate PDF Result').first().json }];"
+        "jsCode": "return [{ json: { ...$('Aggregate PDF Result').first().json, prompt_snapshot_digest: $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_digest ?? null } }];"
       },
       "id": "3839c35d-abc3-4102-beb7-d143279f7987",
       "name": "Return PDF Result",
@@ -1691,6 +1763,15 @@
         "body": "={{ JSON.stringify(Object.assign({}, $json, { enabled: ['true', true].includes($('POST /analysis/v2/pdf').first().json.body?.use_document_context), pages: $json.pages.map((item) => Object.assign({}, item, { text_words: ($('Document Extract PDF').first().json.pages ?? []).find((page) => Number(page.page_number) === Number(item.page_number))?.text_words ?? [], graphic_lines: ($('Document Extract PDF').first().json.pages ?? []).find((page) => Number(page.page_number) === Number(item.page_number))?.graphic_lines ?? [] })) })) }}",
         "options": {
           "timeout": 1800000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "f8d11862-0101-4ffc-bbd3-8c7f8df1f13a",
@@ -1783,6 +1864,15 @@
         "body": "={{ JSON.stringify({\n  normative_corpus: (() => { const b = $('POST /analysis/v2/pdf').first().json.body; return {section_id: b.normative_section_id, document_ids: typeof b.normative_document_ids === 'string' ? JSON.parse(b.normative_document_ids) : b.normative_document_ids, generation_ids: typeof b.normative_generation_ids === 'string' ? JSON.parse(b.normative_generation_ids || '{}') : (b.normative_generation_ids || {})}; })(),\n  enabled: ['true', true].includes($('POST /analysis/v2/pdf').first().json.body?.use_document_context),\n  document_id: $('POST /analysis/v2/pdf').first().json.body.document_id,\n  page_checks: $('Resolve Norm Check Response').first().json.items ?? [],\n  pages: $('Understand Page').all().map((item) => ({\n    page_number: item.json.page_number,\n    extracted_text: item.json.expanded.page.text,\n    page_facts: item.json.facts,\n    text_words: ($('Document Extract PDF').first().json.pages ?? []).find((page) => Number(page.page_number) === Number(item.json.page_number))?.text_words ?? [],\n    graphic_lines: ($('Document Extract PDF').first().json.pages ?? []).find((page) => Number(page.page_number) === Number(item.json.page_number))?.graphic_lines ?? [],\n  })),\n}) }}",
         "options": {
           "timeout": 3300000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "7901f509-8f88-4325-8c1c-dfff6f3fdf7f",
@@ -2041,6 +2131,15 @@
         "body": "={{ JSON.stringify({ pages: $('Technical Assignment First Pass').all().map((item) => ({ page_number: item.json.expanded?.page?.page_number, page_type: item.json.expanded?.page?.page_type ?? '', facts: item.json.facts ?? {} })), search: $json }) }}",
         "options": {
           "timeout": 15000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-PDRD-Prompt-Snapshot",
+              "value": "={{ $('POST /analysis/v2/pdf').first().json.body?.prompt_snapshot_ref ?? '' }}"
+            }
+          ]
         }
       },
       "id": "b5f366a9-94cf-4432-a4a9-903f08017b14",

@@ -289,6 +289,7 @@ class HttpAnalysisFindingLocator:
         *,
         page_number: int,
         analysis_document_id: str | None = None,
+        prompt_snapshot_ref: str | None = None,
         extracted_text: str,
         image_base64: str,
         findings: tuple[
@@ -329,9 +330,18 @@ class HttpAnalysisFindingLocator:
                 response = await client.post(
                     (f"{self._base_url}/internal/v1/findings/localize"),
                     json=payload,
-                    headers={"X-PDRD-Analysis-Document-ID": analysis_document_id}
-                    if analysis_document_id is not None
-                    else None,
+                    headers={
+                        **(
+                            {"X-PDRD-Analysis-Document-ID": analysis_document_id}
+                            if analysis_document_id
+                            else {}
+                        ),
+                        **(
+                            {"X-PDRD-Prompt-Snapshot": prompt_snapshot_ref}
+                            if prompt_snapshot_ref
+                            else {}
+                        ),
+                    },
                 )
 
                 response.raise_for_status()

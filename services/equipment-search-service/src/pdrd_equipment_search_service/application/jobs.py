@@ -134,6 +134,8 @@ class SearchJobService:
         job_id: UUID,
         identities: list[EquipmentIdentity],
         allow_unverified: bool,
+        *,
+        isolated_prompts: bool = False,
     ) -> dict:
         """Повторяет запрос идемпотентно и запускает очередь один раз."""
         by_key: dict[tuple[str, str, str], EquipmentIdentity] = {}
@@ -166,7 +168,10 @@ class SearchJobService:
             for identity in unique
         ]
         state = await self.repository.create_or_get(job_id, payload, allow_unverified)
-        state = await self.repository.configure(job_id, self.policy(len(unique)))
+        policy = self.policy(len(unique))
+        if isolated_prompts:
+            policy["isolated_prompts"] = True
+        state = await self.repository.configure(job_id, policy)
         if state["status"] == "queued":
             self._schedule(job_id)
         return state

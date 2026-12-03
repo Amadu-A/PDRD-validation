@@ -5,6 +5,7 @@
 import re
 from dataclasses import asdict
 
+from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.domain.analysis import DocumentContextSource, PageFacts
 from pdrd_analysis_service.domain.document_context import (
     LocatedDocumentFact,
@@ -68,34 +69,20 @@ def engineering_plan(
             )
         )
         question = (
-            "Согласовано ли назначение этого же тега во всех переданных представлениях?"
+            instruction("normative.hypothesis_purpose")
             if fact.property_name == "Назначение системы"
-            else "Где обосновано это принятое значение и согласованы ли объект, свойство, участок и режим? "
-            "Проверь ссылку, расчётное приложение и продолжение таблицы. Не утверждай отсутствие во всём проекте "
-            "по отсутствию на одном листе. Для конкретного незамкнутого расчётного шага допустим needs_review."
+            else instruction("normative.hypothesis_parameter")
         )
         if fact.property_type == "sheet_number":
-            question = "Согласованы ли печатный номер, шифр и порядок листов с перечнем и связанными частями документа?"
+            question = instruction("normative.hypothesis_sheet")
         elif fact.relation == "member_of":
-            question = (
-                "Подтверждена ли принадлежность этого элемента той же группе "
-                "и согласован ли её состав в переданных материалах?"
-            )
+            question = instruction("normative.hypothesis_group")
         elif fact.kind == "relationship":
-            question = (
-                "Подтверждены ли видимая связь, её назначение и принадлежность "
-                "тем же объектам, участкам и условиям?"
-            )
+            question = instruction("normative.hypothesis_relation")
         elif fact.kind == "reference":
-            question = (
-                "Существует ли указанный лист, таблица или расчётное приложение "
-                "и совпадают ли его шифр, название и назначение?"
-            )
+            question = instruction("normative.hypothesis_reference")
         elif fact.kind == "quantity":
-            question = (
-                "Соответствуют ли количество, перечень обозначений и размещение "
-                "того же состава объектов в переданных представлениях?"
-            )
+            question = instruction("normative.hypothesis_quantity")
         assertion = assertion_from_facts(
             (
                 LocatedDocumentFact(

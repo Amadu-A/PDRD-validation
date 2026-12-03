@@ -34,6 +34,7 @@ from pdrd_analysis_service.application.native_document_context import (
 )
 from pdrd_analysis_service.application.origin_history import compact_origin_history
 from pdrd_analysis_service.application.ports.vision_model import StructuredVisionModel
+from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.domain.analysis import (
     DocumentContextSource,
     FindingDraft,
@@ -865,22 +866,8 @@ class CheckCrossPageConsistency:
             ]
             if not candidates:
                 continue
-            prompt = (
-                "Проверь только перечисленные кандидаты внутренних противоречий "
-                "ОДНОГО PDF. Сравни объект, свойство, режим, участок, условия и "
-                "смысл значения. Разные режимы и объяснённые различия отклони. "
-                "Не устанавливай, какое значение правильно. D не является нормативом. "
-                "Верни решение для каждого candidate_id.\n"
-                "Для unit_equivalence проверь пересчёт единиц и округление только в одной строке и режиме. "
-                "Не дели суточное значение на 24 для периодического процесса. "
-                "Название карты ОСР, DN/наружный диаметр, разные условия прокладки и разные "
-                "области учёта не являются противоречием.\n"
-                "Для inventory_composition сопоставь заявленное количество с уникальными тегами "
-                "явных member_of той же группы и условий; существующие/проектируемые элементы не смешивай. "
-                "Для sheet_sequence проверь печатные номера смежных страниц одного шифра, "
-                "учитывая раздельные части и продолжение одного большого чертежа. "
-                "Физический индекс PDF не является проектным номером листа.\n"
-                + json.dumps(candidates, ensure_ascii=False)
+            prompt = instruction("document.consistency") + json.dumps(
+                candidates, ensure_ascii=False
             )
             schema = {
                 "type": "object",

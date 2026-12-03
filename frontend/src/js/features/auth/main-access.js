@@ -41,8 +41,6 @@ export function bindMainAccess(root) {
     const canUsePackages = hasPermission(session, "user_documents.own.read");
     packages.querySelector("[data-user-packages-accordion]").inert = !canUsePackages;
     packages.setAttribute("aria-disabled", String(!canUsePackages));
-    root.querySelector("[data-normative-prompt-block]").hidden =
-      !hasPermission(session, "working_prompt.use") && !hasPermission(session, "system_prompt.manage");
     const experienceNavigation = root.querySelector("[data-experience-nav]");
     if (experienceNavigation) experienceNavigation.hidden =
       !hasPermission(session, "experience.catalog.read");

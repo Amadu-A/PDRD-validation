@@ -19,6 +19,7 @@ from pdrd_analysis_service.application.ports.vision_model import (
     VisionModelError,
     VisionModelOutputBudgetError,
 )
+from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.application.vision_execution import current_vision_execution
 from pdrd_analysis_service.domain.analysis import (
     GenerationMetrics,
@@ -701,16 +702,7 @@ class VllmStructuredVisionModel:
         if attempt <= 1:
             return prompt
 
-        return (
-            prompt + "\n\nПРЕДЫДУЩИЙ ОТВЕТ "
-            "БЫЛ ОБРЕЗАН ИЛИ "
-            "НЕ ЯВЛЯЛСЯ ПОЛНЫМ JSON. "
-            "Ответь существенно короче. "
-            "Не уменьшай количество найденных "
-            "candidate findings. "
-            "Не повторяй рассуждения. "
-            "Верни только полный JSON."
-        )
+        return prompt + instruction("system.retry")
 
     @staticmethod
     def _parse_completion(

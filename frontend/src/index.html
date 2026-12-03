@@ -45,6 +45,9 @@
     </nav>
     <div class="site-header__actions">
       <span class="site-header__identity" data-header-identity hidden></span>
+      <span class="session-prompts-trigger" data-prompts-trigger title="Войдите, чтобы просматривать и изменять промпты">
+        <button type="button" data-prompts-open disabled aria-haspopup="dialog" aria-controls="sessionPrompts">Промпты</button>
+      </span>
       <button type="button" data-open-login>Войти</button>
       <button type="button" class="site-header__primary" data-open-register>Регистрация</button>
       <button type="button" data-header-logout hidden>Выйти</button>
@@ -450,153 +453,6 @@
         </details>
       </section>
 
-      <section
-        class="normative-sidebar__prompt"
-        data-normative-prompt-block
-      >
-        <button
-          class="normative-sidebar__prompt-title-button"
-          data-normative-prompt-open
-          type="button"
-          aria-haspopup="dialog"
-          aria-controls="normativePromptDialog"
-          title="Открыть system prompt в большом редакторе"
-        >
-          <span>
-            Рабочий system prompt
-          </span>
-
-          <span
-            class="normative-sidebar__prompt-title-icon"
-            aria-hidden="true"
-          >
-            ↗
-          </span>
-        </button>
-
-        <textarea
-          id="normativePrompt"
-          class="normative-sidebar__prompt-textarea"
-          data-normative-prompt
-          rows="7"
-          spellcheck="false"
-          aria-label="Рабочий system prompt"
-          disabled
-        ></textarea>
-
-        <div class="normative-sidebar__toolbar">
-          <button
-            class="normative-sidebar__button"
-            data-normative-prompt-save
-            type="button"
-            disabled
-          >
-            Сохранить как системный
-          </button>
-
-          <button
-            class="normative-sidebar__button"
-            data-normative-prompt-restore
-            type="button"
-            disabled
-          >
-            Восстановить системный
-          </button>
-        </div>
-
-        <p
-          class="normative-sidebar__prompt-status"
-          data-normative-prompt-status
-          data-state="normal"
-          role="status"
-          aria-live="polite"
-        >
-          Выберите нормативный раздел.
-        </p>
-      </section>
-
-      <dialog
-        id="normativePromptDialog"
-        class="normative-sidebar__prompt-dialog"
-        data-normative-prompt-dialog
-        aria-labelledby="normativePromptDialogTitle"
-      >
-        <div class="normative-sidebar__prompt-dialog-shell">
-          <div class="normative-sidebar__prompt-dialog-header">
-            <div>
-              <h2
-                id="normativePromptDialogTitle"
-                class="normative-sidebar__prompt-dialog-title"
-              >
-                Рабочий system prompt
-              </h2>
-
-              <p class="normative-sidebar__prompt-dialog-description">
-                Здесь можно читать и редактировать тот же рабочий prompt,
-                который используется при запуске анализа.
-              </p>
-            </div>
-
-            <button
-              class="normative-sidebar__prompt-dialog-close"
-              data-normative-prompt-dialog-close
-              type="button"
-              aria-label="Закрыть редактор prompt"
-              title="Закрыть"
-            >
-              ×
-            </button>
-          </div>
-
-          <textarea
-            class="normative-sidebar__prompt-dialog-textarea"
-            data-normative-prompt-dialog-textarea
-            spellcheck="false"
-            aria-label="Рабочий system prompt в увеличенном редакторе"
-            disabled
-          ></textarea>
-
-          <div class="normative-sidebar__prompt-dialog-footer">
-            <div class="normative-sidebar__toolbar">
-              <button
-                class="normative-sidebar__button"
-                data-normative-prompt-dialog-save
-                type="button"
-                disabled
-              >
-                Сохранить как системный
-              </button>
-
-              <button
-                class="normative-sidebar__button"
-                data-normative-prompt-dialog-restore
-                type="button"
-                disabled
-              >
-                Восстановить системный
-              </button>
-            </div>
-
-            <button
-              class="normative-sidebar__button"
-              data-normative-prompt-dialog-close
-              type="button"
-            >
-              Закрыть
-            </button>
-          </div>
-
-          <p
-            class="normative-sidebar__prompt-status"
-            data-normative-prompt-dialog-status
-            data-state="normal"
-            role="status"
-            aria-live="polite"
-          >
-            Выберите нормативный раздел.
-          </p>
-        </div>
-      </dialog>
     </aside>
 
     <div class="page__main">
@@ -913,6 +769,33 @@
       </p>
     </div>
   </div>
+  <dialog class="session-prompts" id="sessionPrompts" data-session-prompts aria-labelledby="sessionPromptsTitle">
+    <header class="session-prompts__heading">
+      <h2 id="sessionPromptsTitle">Промпты VLM</h2>
+      <button type="button" data-prompts-close aria-label="Закрыть промпты">×</button>
+    </header>
+    <p>Изменения действуют в текущей сессии и применяются к новым заданиям.</p>
+    <p class="session-prompts__meta">Промптами извлечения спецификаций управляет Spec Extracting AI. OCR и извлечением таблиц управляет Docling.</p>
+    <label class="session-prompts__group">Группа
+      <select data-prompts-group disabled></select>
+    </label>
+    <div class="session-prompts__tabs" data-prompts-tabs role="tablist" aria-label="Промпты группы"></div>
+    <section id="sessionPromptPanel" data-prompts-panel role="tabpanel" hidden>
+      <label class="session-prompts__label" for="sessionPromptText" data-prompts-label></label>
+      <p class="session-prompts__meta" data-prompts-version></p>
+      <textarea class="session-prompts__editor" id="sessionPromptText" data-prompts-text spellcheck="false"></textarea>
+      <div class="session-prompts__meta">
+        <span data-prompts-fields></span>
+        <span data-prompts-length></span>
+      </div>
+    </section>
+    <p class="session-prompts__status" role="status" data-prompts-status></p>
+    <footer class="session-prompts__footer">
+      <button type="button" data-prompts-restore disabled>Восстановить исходный</button>
+      <button type="button" data-prompts-close>Закрыть</button>
+      <button class="session-prompts__apply" type="button" data-prompts-apply disabled>Применить для сессии</button>
+    </footer>
+  </dialog>
   <dialog class="auth-dialog" data-auth-dialog aria-labelledby="authDialogTitle">
     <div class="auth-dialog__top">
       <div>

@@ -51,8 +51,9 @@ async def extract_document_facts(
             raise asyncio.CancelledError
 
     await checkpoint()
+    isolation = {"isolated": True} if budget.isolated_prompts else {}
     status, facts = await index.extract_or_get(
-        identity, snapshot, pages, vision_facts=visual
+        identity, snapshot, pages, vision_facts=visual, **isolation
     )
     if facts:
         return status, facts, ""
@@ -71,7 +72,9 @@ async def extract_document_facts(
             return status, (), inspection.reason_code or ReasonCode.FACTS_UNAVAILABLE
         pages = inspection.pages
         await checkpoint()
-        status, facts = await index.extract_or_get(identity, snapshot, pages)
+        status, facts = await index.extract_or_get(
+            identity, snapshot, pages, **isolation
+        )
         if facts:
             return status, facts, ""
     if document.media_type != "application/pdf":
@@ -114,6 +117,6 @@ async def extract_document_facts(
         return status, (), verified.reason_code or ReasonCode.FACTS_UNAVAILABLE
     await checkpoint()
     status, facts = await index.extract_or_get(
-        identity, snapshot, pages, vision_facts=verified.vision_facts
+        identity, snapshot, pages, vision_facts=verified.vision_facts, **isolation
     )
     return status, facts, "" if facts else ReasonCode.FACTS_UNAVAILABLE

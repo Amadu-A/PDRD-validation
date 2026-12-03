@@ -47,7 +47,7 @@ def test_analysis_prompt_declares_n_t_u_semantics() -> None:
         / "src"
         / "pdrd_analysis_service"
         / "application"
-        / "prompts.py"
+        / "prompt_resources.py"
     ).read_text(
         encoding="utf-8",
     )

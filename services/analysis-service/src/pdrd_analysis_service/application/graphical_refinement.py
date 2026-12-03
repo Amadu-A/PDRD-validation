@@ -18,6 +18,7 @@ from pdrd_analysis_service.application.ports.vision_model import (
     StructuredVisionModel,
     VisionModelError,
 )
+from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.core.observability import log_execution_time
 from pdrd_analysis_service.domain.analysis import PageFacts
 from pdrd_analysis_service.domain.document_context import document_fact_from_mapping
@@ -103,16 +104,9 @@ class RefineGraphicalFacts:
             try:
                 crop = await self.cropper.crop(image_bytes, region)
                 response = await self.vision_model.generate_json(
-                    prompt="Прочитай только неоднозначный факт на фрагменте. Не ищи нарушения. "
-                    "Объект, свойство и условия менять нельзя. Если значение не читается, readable=false. "
-                    "Не связывай число с ближайшей линией: проследи выноску до конкретного элемента. "
-                    "Повторение метки сети не означает тот же отрезок; сухотруб и футляр отдельны. "
-                    "Если связь неоднозначна или проходит через неясное пересечение, readable=false. "
-                    "Верни дословные value_raw/evidence_text и область доказательства "
-                    "в координатах ФРАГМЕНТА 0..1000.\n"
+                    prompt=instruction("graphics.refine")
                     + (
-                        f"Целевой вопрос чтения: {question}. Проверь видимую связь выноски/линии с объектом; "
-                        "не делай вывод о нормативном нарушении.\n"
+                        instruction("graphics.question", question=question)
                         if question
                         else ""
                     )

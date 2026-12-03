@@ -34,9 +34,7 @@ import {
 
 import { createUserPackageCatalog } from "./features/normative/user_packages.js";
 
-import {
-  createNormativePromptEditor,
-} from "./features/normative/prompt.js";
+import { bindSessionPrompts } from "./features/session-prompts.js";
 
 import {
   createReviewPersistence,
@@ -85,10 +83,6 @@ const technicalAssignmentFilePicker = (
 technicalAssignmentFilePicker.bind();
 
 
-const promptEditor = createNormativePromptEditor(
-  normativeRoot,
-);
-
 
 const userPackageCatalog = createUserPackageCatalog(normativeRoot);
 userPackageCatalog.start();
@@ -101,8 +95,6 @@ const normativeCatalog = createNormativeCatalog(
     ) => {
       const session = currentSession();
       await Promise.all([
-        (hasPermission(session, "working_prompt.use") || hasPermission(session, "system_prompt.manage"))
-          ? promptEditor.setSection(sectionId) : Promise.resolve(),
         technicalAssignmentFilePicker.setSection(sectionId),
         userPackageCatalog.setSection(hasPermission(session, "user_documents.own.read") ? sectionId : null),
       ]);
@@ -110,8 +102,9 @@ const normativeCatalog = createNormativeCatalog(
   },
 );
 
+bindSessionPrompts(document);
 bindMainIdentity({
-  root: document.body, normativeCatalog, promptEditor, userPackageCatalog,
+  root: document.body, normativeCatalog, userPackageCatalog,
 });
 
 
@@ -170,15 +163,12 @@ function getNormativeSelection() {
     return null;
   }
 
-  const prompt = (hasPermission(currentSession(), "working_prompt.use") || hasPermission(currentSession(), "system_prompt.manage"))
-    ? promptEditor.getOverride(selection.sectionId) : {};
 
   return {
     ...selection,
     ...(hasPermission(currentSession(), "user_documents.own.read")
       && userPackageCatalog.getSelection()?.documentIds.length
       ? { userPackageDocumentIds: userPackageCatalog.getSelection().documentIds } : {}),
-    ...prompt,
   };
 }
 

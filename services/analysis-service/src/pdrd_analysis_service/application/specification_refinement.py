@@ -11,20 +11,11 @@ from pdrd_analysis_service.application.ports.vision_model import (
     StructuredVisionModel,
     VisionModelError,
 )
+from pdrd_analysis_service.application.prompt_catalog import base_text, instruction
 from pdrd_analysis_service.core.observability import log_execution_time
 from pdrd_analysis_service.domain.equipment_specification import SpecificationCancelled
 
-_PROMPT = """Ты обрабатываешь строки спецификации инженерного проекта, уже извлечённые из PDF.
-Извлеки все переданные позиции оборудования, изделий и материалов в JSON.
-Для каждой позиции сохрани row_id, исходное наименование, марку, изготовителя,
-единицу измерения, количество, шифр проекта и раздел спецификации.
-Caption объединяет наименование, марку и изготовителя без потери информации.
-Units — единица измерения; Quantity — количество; UserComment1 — шифр проекта;
-Under — только явно указанная группа или раздел.
-Не выдумывай отсутствующие значения. Неизвестные значения оставляй пустой строкой.
-Не объединяй разные изделия. Не назначай производителю значение из догадки о модели.
-Сохраняй исходные номера позиций. Возвращай только JSON без пояснений.
-Исходные строки: """
+_PROMPT = base_text("specification.refine")
 _STRUCTURED_FIELDS = (
     "position",
     "name",
@@ -105,7 +96,8 @@ class RefineSpecification:
             }
             try:
                 result = await self.vision_model.generate_json(
-                    prompt=_PROMPT + json.dumps(inputs, ensure_ascii=False),
+                    prompt=instruction("specification.refine")
+                    + json.dumps(inputs, ensure_ascii=False),
                     schema=schema,
                     num_predict=self.num_predict,
                     seed=100,

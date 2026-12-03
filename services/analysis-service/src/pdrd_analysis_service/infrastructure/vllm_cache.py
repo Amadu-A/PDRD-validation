@@ -17,6 +17,7 @@ from pdrd_analysis_service.application.performance import observe_vision_call
 from pdrd_analysis_service.application.ports.vision_model import (
     StructuredVisionModel,
 )
+from pdrd_analysis_service.application.prompt_catalog import base_text, instruction
 from pdrd_analysis_service.application.vision_execution import current_vision_execution
 from pdrd_analysis_service.domain.analysis import (
     GenerationMetrics,
@@ -223,6 +224,9 @@ class CachedStructuredVisionModel:
             "schema": schema,
             "image_sha256": image_sha256,
         }
+        retry_text = instruction("system.retry")
+        if retry_text != base_text("system.retry"):
+            identity["retry_instruction"] = retry_text
 
         canonical = json.dumps(
             identity,

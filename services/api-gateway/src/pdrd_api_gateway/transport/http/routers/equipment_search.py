@@ -17,6 +17,7 @@ from pdrd_api_gateway.application.use_cases.equipment_export import (
 )
 from pdrd_api_gateway.core.container import ApplicationContainer
 from pdrd_api_gateway.core.equipment_updates import build_equipment_update
+from pdrd_api_gateway.domain.prompt_snapshot import read_snapshot
 from pdrd_api_gateway.infrastructure.equipment_export import HttpEquipmentExport
 from pdrd_api_gateway.infrastructure.equipment_search import EquipmentSearchClient
 from pdrd_api_gateway.transport.http.dependencies import get_container
@@ -110,10 +111,17 @@ async def start_equipment(
 ) -> dict:
     """Запускает EQ параллельно основной ветви n8n."""
     try:
+        store = container.artifact_store
+        saved = await store.load_prompt_snapshot(document_id) if store else None
+        isolated = saved is not None and any(
+            row["version"] != row["base_version"]
+            for row in read_snapshot(saved[1])["entries"].values()
+        )
         return await _client(container).start(
             document_id,
             payload.identities,
             payload.allow_unverified,
+            **({"isolated_prompts": True} if isolated else {}),
         )
     except (httpx.HTTPError, RuntimeError, ValueError):
         return {

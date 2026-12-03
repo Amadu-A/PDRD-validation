@@ -21,6 +21,10 @@ from pdrd_api_gateway.core.settings import (
 from pdrd_api_gateway.domain.analysis_submission import (
     AnalysisSourceMode,
 )
+from pdrd_api_gateway.domain.prompt_snapshot import (
+    project_context_prompt_version,
+    read_snapshot,
+)
 
 _RETRYABLE_HTTP_STATUSES = frozenset(
     {
@@ -164,6 +168,12 @@ class N8nAnalysisOrchestrator:
                 "n8n workflow не подтвердил успешное завершение анализа.",
             )
 
+        if artifacts.submission.prompt_snapshot is not None:
+            expected = read_snapshot(artifacts.submission.prompt_snapshot)["digest"]
+            if payload.pop("prompt_snapshot_digest", None) != expected:
+                raise AnalysisOrchestrationError(
+                    "Опубликованный workflow не подтвердил снимок промптов. Обновите workflow."
+                )
         return payload
 
     @staticmethod
@@ -199,6 +209,15 @@ class N8nAnalysisOrchestrator:
 
         if submission.pages is not None:
             data["pages"] = submission.pages
+
+        if submission.prompt_reference is not None:
+            data["prompt_snapshot_ref"] = submission.prompt_reference
+            data["prompt_snapshot_digest"] = read_snapshot(submission.prompt_snapshot)[
+                "digest"
+            ]
+            data["project_context_prompt_version"] = project_context_prompt_version(
+                submission.prompt_snapshot
+            )
 
         if submission.use_explanatory_note:
             if submission.note_start_page is None or submission.note_end_page is None:
@@ -249,7 +268,8 @@ class N8nAnalysisOrchestrator:
                 ),
             )
 
-            data["normative_system_prompt"] = snapshot.system_prompt
+            if submission.prompt_reference is None:
+                data["normative_system_prompt"] = snapshot.system_prompt
 
             technical_assignment = snapshot.technical_assignment
 

@@ -243,6 +243,7 @@ def project_context_cache_key(
     chunk_size: int,
     chunk_overlap: int,
     cache_schema_version: int,
+    prompt_version: str | None = None,
 ) -> str:
     """Строит content-addressed identity reusable PZ cache."""
     normalized_pages = normalize_project_context_pages(
@@ -269,6 +270,8 @@ def project_context_cache_key(
         ],
     }
 
+    if prompt_version is not None:
+        canonical_payload["prompt_version"] = prompt_version
     encoded = json.dumps(
         canonical_payload,
         ensure_ascii=False,

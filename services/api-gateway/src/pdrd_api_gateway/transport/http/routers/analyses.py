@@ -81,6 +81,9 @@ from pdrd_api_gateway.domain.technical_assignment_access import (
 from pdrd_api_gateway.transport.http.dependencies import (
     get_container,
 )
+from pdrd_api_gateway.transport.http.routers.session_prompts import (
+    snapshot_for_submission,
+)
 from pdrd_api_gateway.transport.http.schemas.analyses import (
     AnalysisAcceptedResponse,
     AnalysisStatusResponse,
@@ -484,6 +487,13 @@ async def create_analysis(
         normative_document_ids,
     )
 
+    if (
+        request.app.state.session_prompts is not None
+        and normative_prompt_override_enabled
+    ):
+        raise HTTPException(
+            422, "Примените изменения через сессионный редактор промптов."
+        )
     if authorizer is not None and normative_prompt_override_enabled:
         denial = await authorizer.require(
             request, ("working_prompt.use", "system_prompt.manage")
@@ -537,6 +547,9 @@ async def create_analysis(
         )
 
     try:
+        prompt_snapshot = await snapshot_for_submission(request)
+        if prompt_snapshot is not None:
+            execute_kwargs["prompt_snapshot"] = prompt_snapshot
         job = await use_case.execute(
             **execute_kwargs,
         )

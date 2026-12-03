@@ -149,6 +149,19 @@ class LocalFilesystemAnalysisArtifactStore:
             document_id,
         )
 
+    async def load_prompt_snapshot(self, document_id: UUID) -> tuple[str, str] | None:
+        """Читает снимок из манифеста без загрузки PDF/CAD и остальных результатов."""
+        path = self._document_directory(document_id) / self._MANIFEST_FILE
+        try:
+            manifest = json.loads(
+                await asyncio.to_thread(path.read_text, encoding="utf-8")
+            )
+        except FileNotFoundError:
+            return None
+        if manifest.get("prompt_snapshot") is None:
+            return None
+        return manifest["prompt_token"], manifest["prompt_snapshot"]
+
     async def delete_request(
         self,
         *,
@@ -259,6 +272,9 @@ class LocalFilesystemAnalysisArtifactStore:
                 "note_start_page": (submission.note_start_page),
                 "note_end_page": (submission.note_end_page),
             }
+            if submission.prompt_snapshot is not None:
+                manifest["prompt_snapshot"] = submission.prompt_snapshot
+                manifest["prompt_token"] = submission.prompt_token
 
             self._write_json_atomic(
                 directory / self._MANIFEST_FILE,
@@ -366,6 +382,8 @@ class LocalFilesystemAnalysisArtifactStore:
             )
 
             submission = AnalysisSubmission(
+                prompt_snapshot=manifest.get("prompt_snapshot"),
+                prompt_token=manifest.get("prompt_token"),
                 document_id=UUID(
                     manifest["document_id"],
                 ),

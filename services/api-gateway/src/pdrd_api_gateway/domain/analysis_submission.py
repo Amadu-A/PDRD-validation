@@ -38,6 +38,15 @@ class AnalysisSubmission:
     use_document_context: bool = False
     use_equipment_web_search: bool = False
     allow_unverified_equipment_sources: bool = False
+    prompt_snapshot: str | None = None
+    prompt_token: str | None = None
+
+    @property
+    def prompt_reference(self) -> str | None:
+        """Формирует закрытую ссылку для stage-сервисов и n8n."""
+        if self.prompt_token:
+            return f"{self.document_id}.{self.prompt_token}"
+        return None
 
     @classmethod
     def create(

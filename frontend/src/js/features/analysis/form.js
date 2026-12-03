@@ -672,23 +672,7 @@ export function createAnalysisForm({
       );
     }
 
-    body.append(
-      "normative_prompt_override_enabled",
-      (
-        selection.promptOverrideEnabled
-          ? "true"
-          : "false"
-      ),
-    );
 
-    if (
-      selection.promptOverrideEnabled
-    ) {
-      body.append(
-        "normative_prompt_override",
-        selection.promptOverride ?? "",
-      );
-    }
   }
 
 

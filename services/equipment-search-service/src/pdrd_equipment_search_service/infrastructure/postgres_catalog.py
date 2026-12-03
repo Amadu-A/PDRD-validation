@@ -383,6 +383,8 @@ class PostgresEquipmentCatalog:
         downloaded: DownloadedDocument,
         inspection: DocumentInspection,
         trust_status: str,
+        *,
+        job_scope: str | None = None,
     ) -> DocumentSnapshot:
         """Сохраняет байты по SHA-256 и новую версию при изменении документа."""
         if not inspection.applicable:
@@ -390,6 +392,11 @@ class PostgresEquipmentCatalog:
         reference = self._write_content(downloaded)
         manufacturer_key = await self._canonical_key(identity.manufacturer)
         source_id = f"EQ-{uuid4().hex}"
+        model_key = identity.key[1]
+        if job_scope is not None:
+            model_key = (
+                "~job:" + sha256(f"{job_scope}:{model_key}".encode()).hexdigest()
+            )
         async with self.engine.begin() as connection:
             source_row = (
                 await connection.execute(
@@ -431,7 +438,7 @@ class PostgresEquipmentCatalog:
                     "source_domain_id": source_row.id,
                     "manufacturer_key": manufacturer_key,
                     "manufacturer": identity.manufacturer,
-                    "model_key": identity.key[1],
+                    "model_key": model_key,
                     "model": identity.model,
                     "variant_key": identity.key[2],
                     "variant": identity.variant,
@@ -484,7 +491,7 @@ class PostgresEquipmentCatalog:
                     """),
                     {
                         "manufacturer_key": manufacturer_key,
-                        "model_key": identity.key[1],
+                        "model_key": model_key,
                         "variant_key": identity.key[2],
                         "sha256": downloaded.sha256,
                     },

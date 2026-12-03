@@ -78,6 +78,8 @@ class EquipmentCatalog(Protocol):
         downloaded: DownloadedDocument,
         inspection: DocumentInspection,
         trust_status: str,
+        *,
+        job_scope: str | None = None,
     ) -> DocumentSnapshot:
         """Создаёт или переиспользует неизменяемый snapshot по SHA-256."""
 
@@ -92,6 +94,7 @@ class EquipmentFactIndex(Protocol):
         pages: tuple[tuple[int, str], ...],
         *,
         vision_facts: tuple[dict[str, Any], ...] = (),
+        isolated: bool = False,
     ) -> tuple[str, tuple[dict[str, Any], ...]]:
         """Возвращает статус и факты конкретного snapshot."""
 

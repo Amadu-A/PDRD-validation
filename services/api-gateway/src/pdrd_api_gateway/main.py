@@ -2,10 +2,13 @@
 
 """Точка входа FastAPI-приложения API Gateway."""
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 
 from pdrd_api_gateway.core.container import (
     ApplicationContainer,
@@ -14,6 +17,10 @@ from pdrd_api_gateway.core.container import (
 from pdrd_api_gateway.core.observability import configure_review_logging
 from pdrd_api_gateway.infrastructure.analysis_scope import (
     HttpUserAnalysisScopeChecker,
+)
+from pdrd_api_gateway.infrastructure.session_prompts import (
+    PromptStateUnavailable,
+    SessionPrompts,
 )
 from pdrd_api_gateway.transport.http.analysis_access import (
     enforce_analysis_job_access,
@@ -77,6 +84,9 @@ from pdrd_api_gateway.transport.http.routers.review import router as review_rout
 from pdrd_api_gateway.transport.http.routers.review_source import (
     router as review_source_router,
 )
+from pdrd_api_gateway.transport.http.routers.session_prompts import (
+    router as session_prompts_router,
+)
 from pdrd_api_gateway.transport.http.routers.technical_assignments import (
     router as technical_assignments_router,
 )
@@ -100,12 +110,32 @@ def create_app(
         application: FastAPI,
     ) -> AsyncIterator[None]:
         """Управляет lifecycle infrastructure resources."""
-        del application
 
+        async def prune_prompt_sessions() -> None:
+            """Очищает временное состояние по сроку сессии."""
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    await application.state.session_prompts.prune(
+                        authorizer.active_session_ids if authorizer else None
+                    )
+                except PromptStateUnavailable:
+                    logging.getLogger(__name__).warning(
+                        "session_prompt_prune_unavailable"
+                    )
+
+        task = (
+            asyncio.create_task(prune_prompt_sessions())
+            if application.state.session_prompts
+            else None
+        )
         try:
             yield
 
         finally:
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
             await application_container.close()
 
     docs_url = "/docs" if settings.docs_enabled else None
@@ -124,6 +154,26 @@ def create_app(
     )
 
     application.state.container = application_container
+    application.state.session_prompts = (
+        SessionPrompts(
+            settings.session_prompts_path,
+            settings.analysis_service.base_url,
+        )
+        if settings.session_prompts_path is not None
+        else None
+    )
+
+    @application.exception_handler(PromptStateUnavailable)
+    async def prompt_state_error(
+        request: Request, error: PromptStateUnavailable
+    ) -> JSONResponse:
+        """Сообщает о недоступном каталоге без выдачи чужих данных."""
+        return JSONResponse(
+            {"detail": str(error)},
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )
+
     authorizer = (
         IdentityAuthorizer(settings.identity_proxy)
         if settings.identity_proxy.authorization_enabled
@@ -177,6 +227,7 @@ def create_app(
     )
 
     application.include_router(review_router)
+    application.include_router(session_prompts_router)
     application.include_router(normative_protocol_router)
     application.include_router(normative_requirements_router)
     application.include_router(normative_atomic_readiness_router)

@@ -300,6 +300,7 @@ class Settings(BaseSettings):
     )
 
     service_name: str = "PDRD Analysis Service"
+    prompt_gateway_url: str = "http://api-gateway:8000"
 
     service_version: str = "0.1.0"
 

@@ -287,6 +287,15 @@ class GetAnalysisVisualization:
                         fallback_locations = await self.finding_locator.localize(
                             page_number=(page.page_number),
                             analysis_document_id=str(job.document_id),
+                            **(
+                                {
+                                    "prompt_snapshot_ref": artifacts.submission.prompt_reference
+                                }
+                                if getattr(
+                                    artifacts.submission, "prompt_reference", None
+                                )
+                                else {}
+                            ),
                             extracted_text=(page.extracted_text),
                             image_base64=(page.image_base64),
                             findings=vlm_targets,
