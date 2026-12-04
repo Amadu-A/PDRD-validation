@@ -18,14 +18,15 @@ def _token(value: str) -> str:
 
 
 def equipment_key(
-    manufacturer: str, model: str, variant: str, article: str = ""
+    manufacturer: str, model: str, variant: str, article: str = "", reference: str = ""
 ) -> tuple[str, str, str]:
     """Сохраняет модель, исполнение и артикул при незначащих вариациях записи."""
     return (
         _token(manufacturer),
         identity_token(model),
         identity_token(variant)
-        + ("/артикул" + identity_token(article) if article else ""),
+        + ("/артикул" + identity_token(article) if article else "")
+        + ("/стандарт" + identity_token(reference) if reference else ""),
     )
 
 
@@ -61,11 +62,20 @@ class InventoryItem:
     model_status: str = "confirmed"
     manufacturer_status: str = "explicit"
     article: str = ""
+    item_type: str = "serial_equipment"
+    search_name: str = ""
+    search_reference: str = ""
 
     @property
     def key(self) -> tuple[str, str, str]:
         """Возвращает ключ для единственного внешнего поиска."""
-        return equipment_key(self.manufacturer, self.model, self.variant, self.article)
+        return equipment_key(
+            self.manufacturer,
+            self.model,
+            self.variant,
+            self.article,
+            self.search_reference,
+        )
 
 
 def build_inventory(pages: Sequence[Mapping[str, Any]]) -> tuple[InventoryItem, ...]:
@@ -88,7 +98,13 @@ def build_inventory(pages: Sequence[Mapping[str, Any]]) -> tuple[InventoryItem, 
             model = str(identity.get("model") or "").strip()
             variant = str(identity.get("variant") or "").strip()
             article = str(identity.get("article") or "").strip()
-            key = equipment_key(manufacturer, model, variant, article)
+            key = equipment_key(
+                manufacturer,
+                model,
+                variant,
+                article,
+                str(identity.get("search_reference") or ""),
+            )
             occurrence = EquipmentOccurrence(
                 page=page_number,
                 object_ref=str(identity.get("object_ref") or ""),
@@ -159,6 +175,9 @@ def build_inventory(pages: Sequence[Mapping[str, Any]]) -> tuple[InventoryItem, 
                 ),
                 manufacturer_status=str(first.get("manufacturer_status") or "explicit"),
                 article=str(first.get("article") or "").strip(),
+                item_type=str(first.get("item_type") or "serial_equipment"),
+                search_name=str(first.get("search_name") or ""),
+                search_reference=str(first.get("search_reference") or ""),
             )
         )
 
@@ -220,6 +239,9 @@ class EquipmentFact:
     condition: str = ""
     configuration: str = ""
     value_type: str = "number"
+    manufacturer: str = ""
+    model: str = ""
+    article: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,9 +263,40 @@ class Comparison:
     project_evidence: str
     manufacturer_evidence: str
     visual_regions: tuple[dict[str, Any], ...]
+    project_code: str = ""
+    under: str = ""
+    applicability_status: str = "applicable"
+    reason_code: str = ""
+    mode: str = ""
+    condition: str = ""
+    configuration: str = ""
 
 
 _PROPERTY_ALIASES = {
+    "outer_diameter": ("наружный диаметр", "outer diameter"),
+    "nominal_diameter": ("номинальный диаметр", "условный диаметр", "nominal diameter"),
+    "rated_pressure": ("номинальное давление", "rated pressure"),
+    "working_pressure": ("рабочее давление", "working pressure"),
+    "rated_flow_rate": ("номинальный расход", "rated flow rate"),
+    "max_flow_rate": ("максимальный расход", "maximum flow rate"),
+    "useful_volume": ("полезный объём", "полезный объем", "useful volume"),
+    "diameter": ("наружный диаметр", "номинальный диаметр", "диаметр", "diameter"),
+    "wall_thickness": ("толщина стенки", "wall thickness"),
+    "pressure": ("рабочее давление", "номинальное давление", "pressure"),
+    "flow_rate": ("номинальный расход", "расход воды", "flow rate"),
+    "volume": ("объём", "объем", "volume"),
+    "load_capacity": ("испытательная нагрузка", "нагрузка", "load capacity"),
+    "sensor_type": ("sensor type", "тип датчика", "тип термопреобразователя"),
+    "rtd_wires": ("rtd wires", "схема подключения rtd", "число проводов датчика"),
+    "measurement_error": ("measurement error", "погрешность измерения"),
+    "accessory_model": (
+        "compatible accessory",
+        "совместимая колодка",
+        "совместимые колодки",
+    ),
+    "mounting_width": ("mounting width", "монтажная ширина"),
+    "mounting_height": ("mounting height", "монтажная высота"),
+    "mounting_depth": ("mounting depth", "монтажная глубина"),
     "operating_mode": ("operating mode", "режим работы"),
     "contact_configuration": ("contact configuration", "конфигурация контактов"),
     "trip_curve": (
@@ -253,17 +306,51 @@ _PROPERTY_ALIASES = {
     ),
     "protection_degree": ("protection degree", "степень защиты"),
     "requires_earthing": ("requires earthing", "требуется заземление"),
-    "input_voltage": ("input voltage", "входное напряжение", "напряжение входа"),
+    "input_voltage": (
+        "input voltage",
+        "входное напряжение",
+        "напряжение входа",
+        "напряжение питания",
+        "напряжение электропитания",
+    ),
     "output_voltage": ("output voltage", "выходное напряжение", "напряжение выхода"),
     "rated_voltage": ("rated voltage", "номинальное напряжение"),
-    "input_current": ("input current", "входной ток"),
+    "input_current": (
+        "input current",
+        "входной ток",
+        "ток потребления",
+        "потребляемый ток",
+    ),
     "output_current": ("output current", "выходной ток"),
     "rated_current": ("rated current", "номинальный ток"),
     "power": ("power", "мощность"),
     "frequency": ("frequency", "частота"),
-    "ambient_temperature": ("ambient temperature", "температура окружающей среды"),
+    "ambient_temperature": (
+        "ambient temperature",
+        "температура окружающей среды",
+        "рабочая температура",
+        "температурный диапазон",
+    ),
 }
 _UNIT_SCALE = {
+    "м3": ("volume", Decimal(1)),
+    "м³": ("volume", Decimal(1)),
+    "м3/ч": ("flow_rate", Decimal(1)),
+    "м³/ч": ("flow_rate", Decimal(1)),
+    "л/с": ("flow_rate", Decimal("3.6")),
+    "мпа": ("pressure", Decimal(1)),
+    "mpa": ("pressure", Decimal(1)),
+    "бар": ("pressure", Decimal("0.1")),
+    "bar": ("pressure", Decimal("0.1")),
+    "кпа": ("pressure", Decimal("0.001")),
+    "kpa": ("pressure", Decimal("0.001")),
+    "кн": ("load_capacity", Decimal(1)),
+    "kn": ("load_capacity", Decimal(1)),
+    "мм": ("length", Decimal(1)),
+    "mm": ("length", Decimal(1)),
+    "м": ("length", Decimal(1000)),
+    "m": ("length", Decimal(1000)),
+    "%": ("relative_percent", Decimal(1)),
     "мв": ("voltage", Decimal("0.001")),
     "в": ("voltage", Decimal(1)),
     "кв": ("voltage", Decimal(1000)),
@@ -284,6 +371,7 @@ _UNIT_SCALE = {
     "кгц": ("frequency", Decimal(1000)),
     "°c": ("temperature", Decimal(1)),
     "°с": ("temperature", Decimal(1)),
+    "℃": ("temperature", Decimal(1)),
 }
 _NUMBER = r"[+-]?\d+(?:[.,]\d+)?"
 
@@ -295,6 +383,11 @@ def _property(value: str) -> str:
         if text == kind or any(alias in text for alias in aliases):
             return kind
     return ""
+
+
+def equipment_property_name(value: str) -> str:
+    """Возвращает единый предметный ключ свойства для отчёта отдельной позиции."""
+    return _property(value)
 
 
 def _current_type(value: str) -> str:
@@ -326,6 +419,8 @@ def _quantity(value: str, unit: str) -> tuple[str, Decimal, Decimal] | None:
     if unit_info is None:
         return None
     clean = value.strip().replace("−", "-")
+    clean = re.sub(r"^от\s+", "", clean, flags=re.I)
+    clean = re.sub(r"\s*(?:до|~)\s*", "...", clean, flags=re.I)
     clean = re.sub(r"(?<=\d)-(?=\d)", "...", clean)
     if not re.fullmatch(
         rf"{_NUMBER}(?:\s*(?:\.{{2,}}|–|—|\s-\s|to)\s*{_NUMBER})?", clean, re.I
@@ -351,6 +446,30 @@ def _quantity(value: str, unit: str) -> tuple[str, Decimal, Decimal] | None:
 
 def _value(value: str, unit: str, property_name: str) -> tuple | None:
     """Разбирает только известный тип свойства и совместимые единицы."""
+    if property_name in {"sensor_type", "rtd_wires", "accessory_model"}:
+        if unit:
+            return None
+        members = frozenset(_token(part) for part in re.split(r"[,;]", value))
+        if property_name == "sensor_type" and not members <= {
+            "pt100",
+            "pt500",
+            "pt1000",
+            "ni100",
+            "cu50",
+            "cu100",
+        }:
+            return None
+        if property_name == "rtd_wires" and not members <= {"2", "3", "4"}:
+            return None
+        if property_name == "accessory_model" and any(
+            not re.fullmatch(r"[\w./-]{1,64}", part) for part in members
+        ):
+            return None
+        return (
+            (property_name, members, members)
+            if members and len(members) <= 16
+            else None
+        )
     if property_name in {"operating_mode", "contact_configuration"}:
         raw = _token(value)
         if unit or not raw or len(raw) > 120:
@@ -360,14 +479,31 @@ def _value(value: str, unit: str, property_name: str) -> tuple | None:
     if property_name not in {"trip_curve", "protection_degree", "requires_earthing"}:
         quantity = _quantity(value, unit)
         expected = (
-            "voltage"
+            "length"
+            if property_name.startswith("mounting_")
+            or property_name
+            in {"diameter", "wall_thickness", "outer_diameter", "nominal_diameter"}
+            else "voltage"
             if property_name.endswith("voltage")
             else "current"
             if property_name.endswith("current")
             else "temperature"
             if property_name == "ambient_temperature"
+            else "pressure"
+            if property_name.endswith("pressure")
+            else "flow_rate"
+            if property_name.endswith("flow_rate")
+            else "volume"
+            if property_name.endswith("volume")
             else property_name
         )
+        if property_name == "measurement_error":
+            return (
+                quantity
+                if quantity is not None
+                and quantity[0] in {"temperature", "relative_percent"}
+                else None
+            )
         return quantity if quantity is not None and quantity[0] == expected else None
     if unit:
         return None
@@ -464,6 +600,9 @@ def compare_equipment(
                 maker_low, maker_high = maker_quantity[1:]
                 conflicting = any(
                     other is not fact
+                    and other.applicability
+                    in {"exact_model_line", "exact_model_column"}
+                    and other.confidence >= 0.85
                     and _property(other.property_name) == property_name
                     and (not other.variant or _token(other.variant) == item.key[2])
                     and _token(other.role) == _token(fact.role)
@@ -482,25 +621,59 @@ def compare_equipment(
                     and other_quantity[1:] != maker_quantity[1:]
                     for other in facts
                 )
-                if conflicting:
-                    status = "needs_review"
+                applicability_status = "applicable"
+                reason_code = ""
+                foreign_identity = any(
+                    raw and identity_token(raw) != identity_token(expected)
+                    for raw, expected in (
+                        (fact.manufacturer, item.manufacturer),
+                        (fact.model, item.model),
+                        (fact.article, item.article),
+                    )
+                )
+                if foreign_identity:
+                    status = "not_comparable"
+                    applicability_status = "not_proven"
+                    reason_code = "fact_product_identity_mismatch"
+                    explanation = (
+                        "Факт относится к другому изготовителю, модели или артикулу."
+                    )
+                elif fact.applicability not in {
+                    "exact_model_line",
+                    "exact_model_column",
+                }:
+                    status = "not_comparable"
+                    applicability_status = "not_proven"
+                    reason_code = "fact_identity_not_proven"
+                    explanation = "Справочный факт не подтверждает характеристику конкретного изделия."
+                elif fact.confidence < 0.85:
+                    status = "insufficient_evidence"
+                    applicability_status = "not_proven"
+                    reason_code = "fact_evidence_insufficient"
+                    explanation = (
+                        "Достоверность и применимость характеристики не подтверждены."
+                    )
+                elif conflicting:
+                    status = "insufficient_evidence"
+                    applicability_status = "ambiguous"
+                    reason_code = "conflicting_document_values"
                     explanation = "Документация содержит противоречивые значения одной характеристики."
-                elif (
-                    fact.condition
-                    or parameter.get("condition")
-                    or fact.confidence < 0.85
-                    or fact.applicability
-                    not in {
-                        "exact_model_line",
-                        "exact_model_column",
-                    }
+                elif _token(fact.condition) != _token(
+                    str(parameter.get("condition") or "")
                 ):
                     status = "needs_review"
-                    explanation = "Применимость характеристики требует проверки таблицы производителя."
+                    applicability_status = "not_proven"
+                    reason_code = "conditions_not_proven"
+                    explanation = (
+                        "Условия применения характеристики не сопоставлены с проектом."
+                    )
                 elif _fits(project_quantity, maker_quantity):
                     status = "matched"
                     explanation = "Проектное значение соответствует подтверждённым значениям производителя."
-                elif fact.value_type == "text":
+                elif (
+                    fact.value_type == "text"
+                    and property_name not in {"sensor_type", "accessory_model"}
+                ) or property_name == "rtd_wires":
                     status = "needs_review"
                     explanation = (
                         "Различие текстовых характеристик требует смысловой проверки."
@@ -548,6 +721,13 @@ def compare_equipment(
                         ),
                         manufacturer_evidence=fact.snippet,
                         visual_regions=occurrence.visual_regions,
+                        project_code=occurrence.project_code,
+                        under=occurrence.under,
+                        applicability_status=applicability_status,
+                        reason_code=reason_code,
+                        mode=fact.mode,
+                        condition=fact.condition,
+                        configuration=fact.configuration,
                     )
                 )
     return tuple(comparisons)
@@ -556,3 +736,41 @@ def compare_equipment(
 def inventory_payload(items: Sequence[InventoryItem]) -> list[dict]:
     """Готовит JSON без потери физических вхождений."""
     return [asdict(item) for item in items]
+
+
+def equipment_property_checks(
+    item: InventoryItem,
+    facts: Sequence[EquipmentFact],
+    comparisons: Sequence[Comparison],
+) -> list[dict]:
+    """Отличает отсутствие параметра от невозможности сопоставить условия его проверки."""
+    project = {
+        _property(str(parameter.get("property_name") or ""))
+        for part in item.occurrences
+        for parameter in part.parameters
+        if parameter.get("evidence_status") != "needs_review"
+    }
+    manufacturer = {_property(fact.property_name) for fact in facts}
+    compared = {
+        comparison.property_name
+        for comparison in comparisons
+        if comparison.applicability_status == "applicable"
+    }
+    return [
+        {
+            "property_name": prop,
+            "status": "project_property_missing"
+            if prop not in project
+            else "manufacturer_property_missing"
+            if prop not in manufacturer
+            else "comparison_completed"
+            if prop in compared
+            else "conditions_not_comparable",
+        }
+        for prop in sorted((project | manufacturer) - {""})
+    ]
+
+
+def equipment_value_key(value: str, unit: str, property_name: str) -> tuple | None:
+    """Канонизирует сравнимое значение без изменения исходной паспортной записи."""
+    return _value(value, unit, property_name)

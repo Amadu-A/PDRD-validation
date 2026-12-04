@@ -34,9 +34,7 @@ import {
 
 import { createUserPackageCatalog } from "./features/normative/user_packages.js";
 
-import {
-  createNormativePromptEditor,
-} from "./features/normative/prompt.js";
+import { bindSessionPrompts } from "./features/session-prompts.js";
 
 import {
   createReviewPersistence,
@@ -46,7 +44,7 @@ import { mountAnalysisHistoryNavigation } from "./features/analysis/history.js";
 import { bindMainIdentity } from "./features/auth/main-page.js";
 import { currentSession } from "./features/auth/session.js";
 import { hasPermission } from "./features/auth/access.js";
-import { mountAuthorizedReview, reviewCapabilities } from "./features/review/access.js";
+import { bindAuthorizedReview, reviewCapabilities } from "./features/review/access.js";
 import { mountAnalysisHints } from "./features/help/context-hints.js";
 
 import {
@@ -85,10 +83,6 @@ const technicalAssignmentFilePicker = (
 technicalAssignmentFilePicker.bind();
 
 
-const promptEditor = createNormativePromptEditor(
-  normativeRoot,
-);
-
 
 const userPackageCatalog = createUserPackageCatalog(normativeRoot);
 userPackageCatalog.start();
@@ -101,8 +95,6 @@ const normativeCatalog = createNormativeCatalog(
     ) => {
       const session = currentSession();
       await Promise.all([
-        (hasPermission(session, "working_prompt.use") || hasPermission(session, "system_prompt.manage"))
-          ? promptEditor.setSection(sectionId) : Promise.resolve(),
         technicalAssignmentFilePicker.setSection(sectionId),
         userPackageCatalog.setSection(hasPermission(session, "user_documents.own.read") ? sectionId : null),
       ]);
@@ -110,8 +102,9 @@ const normativeCatalog = createNormativeCatalog(
   },
 );
 
+bindSessionPrompts(document);
 bindMainIdentity({
-  root: document.body, normativeCatalog, promptEditor, userPackageCatalog,
+  root: document.body, normativeCatalog, userPackageCatalog,
 });
 
 
@@ -145,6 +138,7 @@ const modal = createModal({
 
 
 const reviewController = createReviewPersistence({ getCapabilities: reviewCapabilities });
+const authorizedReview = bindAuthorizedReview(reviewController);
 
 const resultView = createResultView(
   requireElement(
@@ -152,10 +146,10 @@ const resultView = createResultView(
   ),
   {
     onReportRendered: (root, options) => {
-      mountAuthorizedReview(reviewController, root, options);
+      authorizedReview.mount(root, options);
       void analysisHistory.refresh();
     },
-    onReportCleared: reviewController.clear,
+    onReportCleared: authorizedReview.clear,
   },
 );
 
@@ -169,15 +163,12 @@ function getNormativeSelection() {
     return null;
   }
 
-  const prompt = (hasPermission(currentSession(), "working_prompt.use") || hasPermission(currentSession(), "system_prompt.manage"))
-    ? promptEditor.getOverride(selection.sectionId) : {};
 
   return {
     ...selection,
     ...(hasPermission(currentSession(), "user_documents.own.read")
       && userPackageCatalog.getSelection()?.documentIds.length
       ? { userPackageDocumentIds: userPackageCatalog.getSelection().documentIds } : {}),
-    ...prompt,
   };
 }
 

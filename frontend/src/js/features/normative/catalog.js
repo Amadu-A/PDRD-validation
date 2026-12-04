@@ -15,6 +15,7 @@ import {
 } from "../../dom.js";
 
 import {
+  atomicReadiness,
   createCategory,
   createSection,
   deleteCategory,
@@ -30,6 +31,10 @@ import {
   updateSection,
   uploadDocument,
 } from "./api.js";
+
+import { documentReadinessText, sectionReadinessText } from "./readiness.js";
+import { isAdmin } from "../auth/access.js";
+import { currentSession, subscribeSession } from "../auth/session.js";
 
 import { retainSectionSelection } from "./section-selection.js";
 
@@ -170,8 +175,11 @@ export function createNormativeCatalog(
   root,
   {
     onSectionChange = async () => {},
+    getSession = currentSession,
+    subscribe = subscribeSession,
   } = {},
 ) {
+  let diagnosticsVisible = isAdmin(getSession());
   const sectionSelect = requireElementWithin(
     root,
     "[data-normative-section-select]",
@@ -236,6 +244,8 @@ export function createNormativeCatalog(
     categories: [],
 
     documents: [],
+    atomicReadiness: null,
+    atomicGeneration: 0,
 
     selectedBySection: new Map(),
 
@@ -731,7 +741,7 @@ export function createNormativeCatalog(
     );
 
 
-    if (documentItem.index_error) {
+    if (documentItem.index_error && diagnosticsVisible) {
       const errorText = document.createElement(
         "span",
       );
@@ -758,6 +768,15 @@ export function createNormativeCatalog(
       documentName,
       meta,
     );
+
+    if (diagnosticsVisible) {
+      const atomic = state.atomicReadiness?.documents?.find((item) => item.document_id === documentItem.document_id);
+      const readiness = document.createElement("p");
+      readiness.className = "normative-sidebar__description";
+      readiness.textContent = documentReadinessText(atomic);
+      if (atomic?.reason) readiness.title = atomic.reason;
+      content.append(readiness);
+    }
 
 
     const actions = document.createElement(
@@ -1279,6 +1298,14 @@ export function createNormativeCatalog(
     }
 
 
+    if (diagnosticsVisible) {
+      const readiness = document.createElement("p");
+      readiness.className = "normative-sidebar__description";
+      readiness.dataset.normativeAtomicReadiness = "";
+      readiness.textContent = sectionReadinessText(state.atomicReadiness);
+      tree.append(readiness);
+    }
+
     const rootHeader = document.createElement(
       "div",
     );
@@ -1414,6 +1441,7 @@ export function createNormativeCatalog(
       state.documents.some(
         isIndexing,
       )
+      || state.atomicReadiness?.documents?.some((item) => ["queued", "building"].includes(item.atomic_state))
     );
 
     if (!requiresPolling) {
@@ -1448,6 +1476,7 @@ export function createNormativeCatalog(
       state.categories = [];
 
       state.documents = [];
+      state.atomicReadiness = null;
 
       pruneSelection();
 
@@ -1457,6 +1486,20 @@ export function createNormativeCatalog(
     }
 
     const generation = state.generation;
+    const atomicGeneration = ++state.atomicGeneration;
+    const sectionId = state.sectionId;
+    let baseReady = false;
+    let readiness = null;
+    // Дополнительная сводка не задерживает основной каталог и доступность формы.
+    if (diagnosticsVisible) atomicReadiness(sectionId)
+      .catch((error) => ({ error: error.message }))
+      .then((result) => {
+        readiness = result;
+        if (!baseReady || generation !== state.generation || atomicGeneration !== state.atomicGeneration) return;
+        state.atomicReadiness = result;
+        renderTree();
+        schedulePolling();
+      });
     const [
       categories,
       documents,
@@ -1476,6 +1519,8 @@ export function createNormativeCatalog(
     state.categories = categories;
 
     state.documents = documents;
+    baseReady = true;
+    state.atomicReadiness = diagnosticsVisible && atomicGeneration === state.atomicGeneration ? readiness : null;
 
     selectNewReadyDocumentsByDefault();
 
@@ -2033,7 +2078,7 @@ export function createNormativeCatalog(
           ? "Нормативный каталог готов."
           : state.sections.length
             ? "Выберите раздел проектной документации."
-            : "Нет доступных разделов. Обычный анализ доступен без раздела.",
+            : "Нет доступных разделов. Для запуска анализа нужен выбранный раздел.",
       );
 
     } catch (error) {
@@ -2078,9 +2123,20 @@ export function createNormativeCatalog(
   }
 
 
+  const unsubscribe = subscribe(() => {
+    const visible = isAdmin(getSession());
+    if (visible === diagnosticsVisible) return;
+    diagnosticsVisible = visible;
+    state.atomicReadiness = null;
+    state.atomicGeneration += 1;
+    renderTree();
+    if (visible && state.sectionId) void refreshSectionData().catch(() => {});
+  });
+
   return {
     getSelection,
     reload: reloadSections,
     start,
+    dispose() { unsubscribe(); window.clearTimeout(state.pollTimer); },
   };
 }

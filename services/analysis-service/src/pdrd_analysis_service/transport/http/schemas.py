@@ -3,6 +3,7 @@
 """HTTP-схемы сервиса анализа."""
 
 from typing import Any
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -26,8 +27,12 @@ from pdrd_analysis_service.domain.analysis import (
     saved_source_kinds,
 )
 from pdrd_analysis_service.domain.document_context import document_fact_from_mapping
+from pdrd_analysis_service.domain.project_context import ProjectContextSource
 from pdrd_analysis_service.domain.visualization import (
     FindingLocalizationTarget,
+)
+from pdrd_analysis_service.transport.http.normative_corpus_schemas import (
+    NormativeCorpusScope,
 )
 
 
@@ -50,6 +55,9 @@ class PageFactsPayload(BaseModel):
     document_facts: list[dict[str, Any]] = Field(default_factory=list)
     equipment_identities: list[dict[str, Any]] | None = None
     equipment_specification: dict[str, Any] | None = None
+    visual_specification_rows: list[dict[str, Any]] = Field(default_factory=list)
+    visual_specification_notes: list[dict[str, Any]] = Field(default_factory=list)
+    graphical_targets: list[dict[str, Any]] = Field(default_factory=list)
 
     def to_domain(
         self,
@@ -73,6 +81,9 @@ class PageFactsPayload(BaseModel):
             ),
             equipment_identities=tuple(self.equipment_identities or ()),
             equipment_specification=self.equipment_specification,
+            visual_specification_rows=tuple(self.visual_specification_rows),
+            visual_specification_notes=tuple(self.visual_specification_notes),
+            graphical_targets=tuple(self.graphical_targets),
             document_facts=tuple(
                 fact
                 for raw in self.document_facts
@@ -96,6 +107,7 @@ class NormativeSourcePayload(BaseModel):
     section_id: str | None = None
     category_id: str | None = None
     source_sha256: str | None = None
+    atomic_requirement: dict[str, Any] | None = None
 
     source_file: str | None = None
     source_path: str | None = None
@@ -122,6 +134,7 @@ class NormativeSourcePayload(BaseModel):
             section_id=self.section_id,
             category_id=self.category_id,
             source_sha256=self.source_sha256,
+            atomic_requirement=self.atomic_requirement,
         )
 
 
@@ -604,6 +617,7 @@ class NormativeQueriesRequest(BaseModel):
     page_facts: PageFactsPayload
 
     extracted_text: str
+    section_id: str | None = Field(default=None, max_length=200)
 
     project_context_texts: list[str] = Field(
         default_factory=list,
@@ -614,6 +628,24 @@ class NormativeQueriesResponse(BaseModel):
     """Список normative/user retrieval queries."""
 
     queries: list[str]
+    protected_query_count: int | None = None
+
+
+class ProjectContextCheckSourcePayload(BaseModel):
+    """Фрагмент ПЗ с собственной физической страницей для нормативной проверки."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_id: str = Field(min_length=1)
+    page: int | None = Field(default=None, ge=1)
+    chunk_index: int | None = None
+    score: float = 0.0
+    text: str
+
+    def to_domain(self) -> ProjectContextSource:
+        """Передаёт ПЗ отдельно от native-текста анализируемой страницы."""
+        return ProjectContextSource(
+            self.source_id, self.score, self.page, self.chunk_index, self.text
+        )
 
 
 class CheckNormsRequest(BaseModel):
@@ -622,6 +654,8 @@ class CheckNormsRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    document_id: UUID | None = None
+    normative_corpus: NormativeCorpusScope | None = None
 
     page_number: int = Field(
         ge=1,
@@ -648,6 +682,9 @@ class CheckNormsRequest(BaseModel):
     document_context_sources: list[DocumentContextSourcePayload] = Field(
         default_factory=list
     )
+    project_context_sources: list[ProjectContextCheckSourcePayload] = Field(
+        default_factory=list
+    )
 
     image_base64: str = Field(
         min_length=1,
@@ -660,6 +697,7 @@ class CheckNormsResponse(BaseModel):
     """Ответ requirement check."""
 
     summary: str
+    results_reference: dict | None = None
 
     findings: list[FindingDraftPayload,]
 
@@ -773,6 +811,8 @@ class FinalizeRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    document_id: UUID | None = None
+    normative_corpus: NormativeCorpusScope | None = None
 
     findings: list[FindingDraftPayload,]
 
@@ -839,6 +879,7 @@ class FinalizeResponse(BaseModel):
     """Ответ финализации findings."""
 
     summary: str
+    results_reference: dict | None = None
 
     findings: list[FinalFindingPayload,]
 

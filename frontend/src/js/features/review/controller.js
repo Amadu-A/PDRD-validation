@@ -94,8 +94,8 @@ export function createReviewController({
   onChange = () => {},
   capabilities = { canCreateGold: true, canDecide: true },
 } = {}) {
-  const canCreateGold = capabilities.canCreateGold !== false;
-  const canDecide = capabilities.canDecide !== false;
+  let canCreateGold = capabilities.canCreateGold !== false;
+  let canDecide = capabilities.canDecide !== false;
   let locked = false;
   let persistent = false;
   let syncMessage = "";
@@ -184,10 +184,8 @@ export function createReviewController({
 
     onRemove(note) {
       if (persistent) {
-        // Undo добавления остаётся аудируемым отклонением сохранённой Gold-записи.
-        const entry = state.decide(note.findingId, REVIEW_DECISIONS.REJECTED, {
-          reasonCategory: "other", comment: "Пользователь отменил создание ручного замечания.",
-        });
+        // Отмена остаётся в истории Review, но не является отрицательным опытом VLM.
+        const entry = state.decide(note.findingId, REVIEW_DECISIONS.REJECTED);
         refresh(note.findingId);
         return entry;
       }
@@ -328,7 +326,8 @@ export function createReviewController({
     if (changed.revision === previous.revision) return;
     refresh(findingId);
     manual.recordAction(pageNumber, "решение по замечанию", () => {
-      if (previous.decision === REVIEW_DECISIONS.REJECTED && !previous.reasonCategory) {
+      if (previous.origin !== REVIEW_ORIGINS.MANUAL
+        && previous.decision === REVIEW_DECISIONS.REJECTED && !previous.reasonCategory) {
         activeRejection = { findingId, pageNumber };
         rejectionEditor.open(previous);
         return;
@@ -349,6 +348,10 @@ export function createReviewController({
 
       onReject() {
         if (locked || !canDecide) return;
+        if (state.get(findingId).origin === REVIEW_ORIGINS.MANUAL) {
+          decide(findingId, REVIEW_DECISIONS.REJECTED, pageNumber);
+          return;
+        }
         activeRejection = { findingId, pageNumber };
         rejectionEditor.open(state.get(findingId));
       },
@@ -556,6 +559,7 @@ export function createReviewController({
     locked = isLocked;
     syncMessage = message;
     if (locked) { manual.cancelActive(); automatic.cancelActive(); }
+    automatic.refreshAccess();
     for (const rows of views.values()) for (const view of rows) {
       for (const key of ["accept", "reject"]) view.controls[key].disabled = locked || !canDecide;
       view.controls.edit.disabled = locked || !(view.item.dataset.reviewOrigin === REVIEW_ORIGINS.MANUAL
@@ -570,6 +574,21 @@ export function createReviewController({
 
   return {
     mount, getManualSnapshot, getReviewSnapshot, hydrate, setConnection, setHistory,
-    dispose() { manual.dispose(); automatic.dispose(); editor?.dialog.remove(); rejectionEditor?.dialog.remove(); },
+    setCapabilities(next) {
+      canCreateGold = next.canCreateGold === true;
+      canDecide = next.canDecide === true;
+      for (const rows of views.values()) for (const view of rows) {
+        view.controls.accept.hidden = !canDecide;
+        view.controls.reject.hidden = !canDecide;
+        view.controls.edit.hidden = !(view.item.dataset.reviewOrigin === REVIEW_ORIGINS.MANUAL ? canCreateGold : canDecide);
+      }
+      setConnection({});
+    },
+    dispose() {
+      setConnection({ isLocked: true });
+      for (const rows of views.values()) for (const view of rows) view.controls.element.remove();
+      preview?.remove();
+      manual.dispose(); automatic.dispose(); editor?.dialog.remove(); rejectionEditor?.dialog.remove();
+    },
   };
 }

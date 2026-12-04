@@ -283,6 +283,19 @@ echo "=== Build ==="
 docker compose build
 
 echo
+echo "=== Document extraction storage ==="
+
+# Docker не копирует владельца из нового образа в уже существующий named volume.
+# Исправляем только корень собственного тома; файлы, другие тома и shared не трогаем.
+docker compose run \
+    --rm \
+    --no-deps \
+    --user 0 \
+    --entrypoint chown \
+    document-service \
+    1000:1000 /data/extraction-artifacts
+
+echo
 echo "=== PostgreSQL / Qdrant ==="
 
 docker compose up \
@@ -347,6 +360,7 @@ review_frontend_container="$(
 )"
 if profile_enabled "review" || [[ -n "${review_frontend_container}" ]]; then
     docker compose --profile review up \
+        --build \
         -d \
         --no-deps \
         --force-recreate \
@@ -371,6 +385,7 @@ while true; do
         log_services=(
             api-gateway
             api-gateway-worker
+            document-service
             knowledge-service
             knowledge-embedding-migrator
             knowledge-indexer
@@ -378,7 +393,6 @@ while true; do
             analysis-service
             equipment-search-service
             equipment-search-migrate
-            searxng
         )
 
         if profile_enabled "review"; then

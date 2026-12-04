@@ -53,6 +53,9 @@ from pdrd_knowledge_service.application.use_cases.normative_documents import (
 from pdrd_knowledge_service.application.use_cases.normative_indexing_queue import (
     QueueNormativeDocument,
 )
+from pdrd_knowledge_service.application.use_cases.normative_requirements import (
+    NormativeRequirementCatalog,
+)
 from pdrd_knowledge_service.application.use_cases.normative_sections import (
     CreateNormativeSection,
     DeleteNormativeSection,
@@ -66,6 +69,9 @@ from pdrd_knowledge_service.application.use_cases.project_context import (
     DeleteProjectContext,
     ResolveProjectContextCache,
     SearchProjectContext,
+)
+from pdrd_knowledge_service.application.use_cases.recover_normative_requirements import (
+    RecoverNormativeRequirements,
 )
 from pdrd_knowledge_service.application.use_cases.technical_assignment_requirements import (
     ListTechnicalAssignmentRequirements,
@@ -88,6 +94,7 @@ from pdrd_knowledge_service.application.use_cases.trusted_experience import (
 from pdrd_knowledge_service.application.use_cases.user_packages import (
     SearchUserPackages,
 )
+from pdrd_knowledge_service.core.embedding_runtime import build_embedding_runtime
 from pdrd_knowledge_service.core.experience import build_experience_container
 from pdrd_knowledge_service.core.settings import (
     Settings,
@@ -157,6 +164,16 @@ class ApplicationContainer:
     normative_documents: NormativeDocumentUseCases | None = None
 
     queue_normative_document: QueueNormativeDocument | None = None
+    normative_requirements: NormativeRequirementCatalog | None = None
+
+    @property
+    def normative_requirement_recovery(self):
+        """Read-only сводка использует тот же каталог и политику, что команды индексации."""
+        return (
+            RecoverNormativeRequirements(self.normative_requirements)
+            if self.normative_requirements
+            else None
+        )
 
     register_technical_assignment: RegisterTechnicalAssignment | None = None
 
@@ -236,7 +253,9 @@ def build_container() -> ApplicationContainer:
         )
     )
 
+    embedding_runtime = build_embedding_runtime(settings, database_engine)
     embedding_provider = HttpTextEmbeddingProvider(
+        runtime=embedding_runtime,
         base_url=(settings.embedding.base_url),
         request_timeout_seconds=(settings.embedding.request_timeout_seconds),
         connect_timeout_seconds=(settings.embedding.connect_timeout_seconds),
@@ -244,6 +263,7 @@ def build_container() -> ApplicationContainer:
     )
 
     multimodal_embedding_provider = HttpMultimodalEmbeddingProvider(
+        runtime=embedding_runtime,
         base_url=(settings.multimodal_embedding.base_url),
         request_timeout_seconds=(settings.multimodal_embedding.request_timeout_seconds),
         connect_timeout_seconds=(settings.multimodal_embedding.connect_timeout_seconds),
@@ -389,7 +409,9 @@ def build_container() -> ApplicationContainer:
         managed_search=search_normative,
     )
 
-    search_experience = build_experience_container(settings).search
+    search_experience = build_experience_container(
+        settings, runtime=embedding_runtime
+    ).search
 
     check_readiness = CheckReadiness(
         database_probe=DatabaseReadinessProbe(
@@ -433,6 +455,10 @@ def build_container() -> ApplicationContainer:
     )
 
     return ApplicationContainer(
+        normative_requirements=NormativeRequirementCatalog(
+            normative_catalog_uow_factory,
+            policy=settings.normative_requirements.policy(),
+        ),
         settings=settings,
         search_normative=search_normative,
         search_user_packages=(search_user_packages),

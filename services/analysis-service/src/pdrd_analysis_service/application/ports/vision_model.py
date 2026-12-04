@@ -16,16 +16,50 @@ from pdrd_analysis_service.domain.analysis import (
 class VisionModelError(RuntimeError):
     """Ошибка structured VLM provider."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        metrics: GenerationMetrics | None = None,
+        status_code: int | None = None,
+        error_code: str = "",
+        retry_after_seconds: float = 0,
+    ) -> None:
+        """Сохраняет известные затраты, не сохраняя исходный ответ провайдера."""
+        super().__init__(message)
+        self.metrics = metrics
+        self.status_code = status_code
+        self.error_code = error_code
+        self.retry_after_seconds = retry_after_seconds
+        self.retryable = status_code in {
+            408,
+            425,
+            429,
+            500,
+            502,
+            503,
+            504,
+        } and error_code not in {
+            "context_length_exceeded",
+            "invalid_request_error",
+            "invalid_request",
+        }
+
 
 class VisionModelOutputBudgetError(VisionModelError):
     """Полный ответ не поместился; повтор требует изменения размера задания."""
 
     def __init__(
-        self, message: str, *, metrics: GenerationMetrics | None = None
+        self,
+        message: str,
+        *,
+        metrics: GenerationMetrics | None = None,
+        completed_fields: dict[str, Any] | None = None,
     ) -> None:
         """Сохраняет метрики исчерпанной попытки без публикации обрезанного JSON."""
         super().__init__(message)
         self.metrics = metrics
+        self.completed_fields = completed_fields or {}
 
 
 class StructuredVisionModel(Protocol):

@@ -67,7 +67,7 @@ def _regions(location: dict[str, Any]) -> tuple[ProposedRegion, ...]:
 
     regions: list[ProposedRegion] = []
 
-    for raw in raw_regions[:4]:
+    for raw in raw_regions:
         if not isinstance(raw, dict) or not isinstance(raw.get("bbox"), dict):
             continue
 
@@ -282,6 +282,11 @@ def completed_analysis_from_visualization(
                 if equipment_details
                 else None,
                 source_kinds=kinds,
+                normative_basis_sources=tuple(
+                    dict(source)
+                    for source in finding.get("basis_sources", [])
+                    if isinstance(source, dict)
+                ),
                 proposed_regions=(() if key in ambiguous else locations.get(key, ())),
             )
         )

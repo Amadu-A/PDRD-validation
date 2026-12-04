@@ -6,6 +6,10 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from pdrd_analysis_service.application.candidate_trace import (
+    candidate_key,
+    trace_candidate,
+)
 from pdrd_analysis_service.application.json_schemas import (
     FINDING_CATEGORIES,
     FINDING_SEVERITIES,
@@ -17,6 +21,10 @@ from pdrd_analysis_service.domain.analysis import (
     FindingStatus,
     GenerationMetrics,
     NormativeSource,
+)
+from pdrd_analysis_service.domain.engineering_claims import (
+    filter_numeric_claims,
+    unsupported_engineering_claim,
 )
 
 _CANDIDATE_SOURCE_ID_FIELDS = (
@@ -224,6 +232,7 @@ class ViolationCandidateSelection:
     ] = ()
 
     origin_assertions_by_candidate: tuple[tuple[dict[str, Any], ...], ...] = ()
+    candidate_outcomes: tuple[dict[str, Any], ...] = ()
 
     @property
     def consolidated_count(
@@ -379,13 +388,20 @@ def _candidate_identity(
             "evidence",
         )
     )
+    object_ref = normalize_text(candidate.get("object_ref"))
+    claim_type = normalize_text(candidate.get("claim_type"))
+    identified_comment = f"{comment}\0{object_ref}\0{claim_type}"
 
     if not comment or not evidence:
         return None
 
     raw_regions = candidate.get("visual_regions")
     if not isinstance(raw_regions, list) or not raw_regions:
-        # Одинаковый текст без координат может описывать разные объекты.
+        # Явная одинаковая объектная идентичность позволяет убрать дословный повтор.
+        object_ref = normalize_text(candidate.get("object_ref"))
+        if object_ref:
+            return identified_comment, evidence, ()
+        # Одинаковый текст без координат и объекта может описывать разные места.
         return None
 
     boxes: list[tuple[int, int, int, int]] = []
@@ -403,17 +419,22 @@ def _candidate_identity(
         boxes.append(box)
 
     return (
-        comment,
+        identified_comment,
         evidence,
         tuple(sorted(boxes)),
     )
 
 
-def _origin_assertion(candidate: dict[str, Any], raw_index: int) -> dict[str, Any]:
+def _origin_assertion(
+    candidate: dict[str, Any], raw_index: int, page: int | None = None
+) -> dict[str, Any]:
     """Сохраняет исходное утверждение вместе с его собственными источниками и областью."""
     regions = candidate.get("visual_regions")
     return {
         "origin": "vlm",
+        "claim_type": str(candidate.get("claim_type") or ""),
+        "candidate_id": candidate_key(candidate, page=page),
+        "hypothesis_ids": list(string_tuple(candidate.get("hypothesis_ids"), limit=3)),
         "raw_index": raw_index,
         "comment": str(candidate.get("comment", "")),
         "evidence": str(candidate.get("evidence", "")),
@@ -642,7 +663,7 @@ def _candidate_structural_identity(
         return None
 
     return (
-        category_value,
+        f"{category_value}\0{normalize_text(candidate.get('object_ref'))}\0{normalize_text(candidate.get('claim_type'))}",
         issue_signature,
         anchors,
         property_signature,
@@ -659,10 +680,14 @@ def _candidate_object_semantic_identity(
     properties = _candidate_property_signature(candidate)
     if not object_ref or not anchors or not issue or not properties:
         return None
+    # До привязки исходных фактов режимы и расчётные роли ещё не доказаны.
+    # Другие инженерные повторы объединяются позднее по полному assertion.
+    if "position" not in properties:
+        return None
     text = f"{candidate.get('comment', '')} {candidate.get('evidence', '')}"
     roles = tuple(sorted({role.upper() for role in _INSTRUMENT_ROLE_RE.findall(text)}))
     return (
-        normalize_text(candidate.get("category")),
+        f"{normalize_text(candidate.get('category'))}\0{normalize_text(candidate.get('claim_type'))}",
         object_ref,
         issue,
         properties,
@@ -798,6 +823,8 @@ def _merge_candidate_regions(
 
 def select_violation_candidates(
     violations: Any,
+    *,
+    page_number: int | None = None,
 ) -> ViolationCandidateSelection:
     """Выполняет lossless deterministic candidate consolidation.
 
@@ -861,6 +888,8 @@ def select_violation_candidates(
         list[int],
     ] = {}
 
+    rejected_reasons: list[str] = []
+    outcomes: list[dict[str, Any]] = []
     for raw_index, violation in enumerate(
         violations,
         start=1,
@@ -877,6 +906,37 @@ def select_violation_candidates(
         candidate = dict(
             violation,
         )
+        trace_id = candidate_key(candidate, page=page_number)
+        trace_candidate("discovery", trace_id, page=page_number, decision="generated")
+        comment, refuted = filter_numeric_claims(str(candidate.get("comment", "")))
+        if refuted and comment:
+            candidate["comment"] = comment
+            recommendation, rejected_recommendations = filter_numeric_claims(
+                str(candidate.get("recommendation_draft", ""))
+            )
+            if rejected_recommendations:
+                candidate["recommendation_draft"] = recommendation
+        false_claim = unsupported_engineering_claim(str(candidate.get("comment", "")))
+        if false_claim is not None:
+            rejected_reasons.append(false_claim)
+            outcomes.append(
+                {
+                    "candidate_id": trace_id,
+                    "raw_index": raw_index,
+                    "disposition": "refuted",
+                    "reason": false_claim,
+                    "payload": dict(violation),
+                    "counterevidence": list(refuted),
+                }
+            )
+            trace_candidate(
+                "verification",
+                trace_id,
+                page=page_number,
+                decision="reject",
+                reason=false_claim,
+            )
+            continue
 
         identity = _candidate_identity(
             candidate,
@@ -922,6 +982,25 @@ def select_violation_candidates(
             )
 
         if existing_position is not None:
+            outcomes.append(
+                {
+                    "candidate_id": trace_id,
+                    "raw_index": raw_index,
+                    "disposition": "merged",
+                    "target_id": origins_by_candidate[existing_position][0][
+                        "candidate_id"
+                    ],
+                    "payload": dict(violation),
+                    "refuted_claims": list(refuted),
+                }
+            )
+            trace_candidate(
+                "deduplication",
+                trace_id,
+                page=page_number,
+                decision="merge",
+                reason="same_object_and_evidence",
+            )
             _merge_candidate_source_ids(
                 target=candidates[existing_position],
                 duplicate=candidate,
@@ -936,7 +1015,7 @@ def select_violation_candidates(
             )
 
             origins_by_candidate[existing_position].append(
-                _origin_assertion(violation, raw_index)
+                _origin_assertion(violation, raw_index, page_number)
             )
 
             if identity is not None:
@@ -963,6 +1042,22 @@ def select_violation_candidates(
         candidates.append(
             candidate,
         )
+        outcomes.append(
+            {
+                "candidate_id": trace_id,
+                "raw_index": raw_index,
+                "disposition": "retained",
+                "payload": dict(violation),
+                "refuted_claims": list(refuted),
+            }
+        )
+        trace_candidate(
+            "verification",
+            trace_id,
+            page=page_number,
+            decision="candidate",
+            reason="requires_semantic_review",
+        )
 
         source_indexes_by_candidate.append(
             [
@@ -970,7 +1065,9 @@ def select_violation_candidates(
             ]
         )
 
-        origins_by_candidate.append([_origin_assertion(violation, raw_index)])
+        origins_by_candidate.append(
+            [_origin_assertion(violation, raw_index, page_number)]
+        )
 
         if identity is not None:
             candidate_position_by_identity[identity] = candidate_position
@@ -998,9 +1095,11 @@ def select_violation_candidates(
         generated_count=len(
             violations,
         ),
+        rejected_reasons=tuple(rejected_reasons),
         origin_assertions_by_candidate=tuple(
             tuple(origins) for origins in origins_by_candidate
         ),
+        candidate_outcomes=tuple(outcomes),
     )
 
 

@@ -8,7 +8,7 @@
  * на физической странице источника.
  */
 
-import { findingSourceDescription, preferredSourceArray, findingPageLabel, findingPages, focusDocumentEvidence, equipmentSnapshotUrl } from "./finding-provenance.js";
+import { findingSourceDescription, preferredSourceArray, findingPageLabel, findingPages, focusDocumentEvidence, equipmentSnapshotUrl, normativeRequirementDescription } from "./finding-provenance.js";
 import { mountFindingList, CATEGORY_LABELS, SEVERITY_LABELS, DECISION_LABELS } from "./finding-list.js";
 import {
   sourceModeLabel,
@@ -20,6 +20,7 @@ import {
 } from "./visualization.js";
 import { openTechnicalAssignmentCitation } from "../technical_assignment/citation.js";
 import { appendEquipmentReport } from "./equipment-report.js";
+import { normativeCoverageText } from "./normative-coverage.js";
 
 
 function createElement(
@@ -403,7 +404,7 @@ function createManagedCitation(
 export function createNormativeCitation(
   source,
 ) {
-  return createManagedCitation(
+  const citation = createManagedCitation(
     source,
     {
       fallbackName: "Нормативный источник",
@@ -412,6 +413,12 @@ export function createNormativeCitation(
       titlePrefix: "Открыть нормативный документ",
     },
   );
+  const details = normativeRequirementDescription(source);
+  if (details) {
+    citation.textContent += ` · ${details}`;
+    citation.title = [citation.title, source.atomic_requirement.source_text || source.text].filter(Boolean).join("\n");
+  }
+  return citation;
 }
 
 
@@ -1193,6 +1200,8 @@ function appendOverview(
   section.append(
     list,
   );
+
+  appendTextBlock(section, "Охват нормативной проверки", normativeCoverageText(payload));
 
   if (payload.summary) {
     appendTextBlock(

@@ -2,7 +2,10 @@
 
 """Tests native PyMuPDF annotation export."""
 
+from dataclasses import replace
+
 import fitz
+import pytest
 from pdrd_document_service.application.ports.pdf_annotation import (
     PdfFindingAnnotation,
     PdfReportField,
@@ -59,6 +62,115 @@ def _source_pdf() -> bytes:
     document.close()
 
     return content
+
+
+def test_report_contains_real_clickable_normative_uri_on_every_wrapped_line():
+    """Нормативное основание имеет native URI-аннотацию с физической страницей источника."""
+    uri = "https://pdrd.test/api/v1/normative/documents/00000000-0000-0000-0000-000000000001/content#page=17"
+    pdf = PyMuPdfAnnotationWriter().build(
+        content=_source_pdf(),
+        annotations=(),
+        report=PdfTextReport(
+            "Отчёт",
+            (),
+            "",
+            (
+                PdfReportFinding(
+                    "Замечание",
+                    (
+                        PdfReportField(
+                            "Основание [N]",
+                            "СП, редакция 2020, п. 8.10, физическая страница 17. " * 3,
+                            href=uri,
+                        ),
+                    ),
+                ),
+            ),
+            (),
+        ),
+    )
+    with fitz.open(stream=pdf, filetype="pdf") as document:
+        links = [link for page in document for link in page.get_links()]
+        assert links and all(link["uri"] == uri for link in links)
+    with pytest.raises(ValueError):
+        PdfReportField("Основание", "Норма", href="javascript:alert(1)")
+
+
+@pytest.mark.parametrize("page_number", [1, 2])
+def test_duplicate_geometry_has_identical_render_and_text_does_not_overlap_number(
+    page_number,
+):
+    """Растр дубликатов совпадает с одной рамкой; поля текста и номера не пересекаются."""
+    box = PdfNormalizedBoundingBox(100, 300, 200, 380)
+    finding = PdfFindingAnnotation(
+        1, "single", page_number, "Проверить объект на листе", "Полный текст", (box,)
+    )
+    writer = PyMuPdfAnnotationWriter()
+    samples = []
+    for item in (finding, replace(finding, regions=(box, box, box))):
+        pdf = writer.build(
+            content=_source_pdf(),
+            annotations=(item,),
+            report=PdfTextReport("Проверка", (), "", (), ()),
+        )
+        with fitz.open(stream=pdf, filetype="pdf") as document:
+            page = document[page_number - 1]
+            samples.append(page.get_pixmap(annots=True).samples)
+            freetext = [a for a in page.annots() if a.type[1] == "FreeText"]
+            card, badge = freetext
+            # Проверяем фактический appearance native FreeText, а не только payload.
+            text_blocks = card.get_text("dict")
+            assert text_blocks.get("blocks")
+            for block in text_blocks.get("blocks", []):
+                for line in block.get("lines", []):
+                    for span in line.get("spans", []):
+                        assert (fitz.Rect(span["bbox"]) & badge.rect).is_empty
+    assert samples[0] == samples[1]
+
+
+def test_duplicate_rectangles_are_removed_only_inside_one_finding_and_unlocated_is_explicit():
+    """Совпадающая область двух findings сохраняет независимые карточки и номера."""
+    box = PdfNormalizedBoundingBox(100, 100, 200, 180)
+    regions = (box, box)
+    annotations = tuple(
+        PdfFindingAnnotation(
+            i,
+            f"finding-{i}",
+            1,
+            f"Самостоятельная проверка {i}",
+            f"Доказательство {i}",
+            regions if i < 3 else (),
+        )
+        for i in (1, 2, 3)
+    )
+    result = PyMuPdfAnnotationWriter().build(
+        content=_source_pdf(),
+        annotations=annotations,
+        report=PdfTextReport("Проверка", (), "", (), ()),
+    )
+    with fitz.open(stream=result, filetype="pdf") as document:
+        page = document[0]
+        page_annotations = tuple(page.annots())
+        for number in (1, 2):
+            own = [
+                item
+                for item in page_annotations
+                if item.info["title"] == f"Замечание №{number}"
+            ]
+            assert (
+                sum(item.type[1] == "Square" for item in own) == 2
+            )  # область + рамка карточки
+            assert sum(item.type[1] == "Line" for item in own) == 1
+        unlocated = [
+            item for item in page_annotations if item.info["title"] == "Замечание №3"
+        ]
+        assert not any(item.type[1] == "Line" for item in unlocated)
+        assert any(
+            "Точное место на листе не определено" in " ".join(item.get_text().split())
+            for item in unlocated
+            if item.type[1] == "FreeText"
+        )
+    assert annotations[0].regions == regions
 
 
 def test_writer_preserves_original_pages_and_appends_report() -> None:
@@ -157,21 +269,13 @@ def test_writer_preserves_original_pages_and_appends_report() -> None:
 
         assert "Square" in first_types
         assert "FreeText" in first_types
-        assert "Text" in first_types
+        assert "Text" not in first_types
         assert "Line" in first_types
 
         assert "Square" in second_types
         assert "FreeText" in second_types
-        assert "Text" in second_types
+        assert "Text" not in second_types
         assert "Line" in second_types
-
-        first_help = next(
-            annotation
-            for annotation in first_annotations
-            if annotation.type[1] == "Text"
-        )
-
-        assert "Нет маркировки ЩР-1." in first_help.info["content"]
 
         report_text = "\n".join(
             (document[page_index].get_text())
@@ -252,7 +356,7 @@ def test_writer_adds_full_page_callout_when_bbox_is_unavailable() -> None:
 
         assert "FreeText" in types
         assert "Square" in types
-        assert "Text" in types
+        assert "Text" not in types
         assert "Line" not in types
 
         free_text_annotations = [
@@ -267,29 +371,12 @@ def test_writer_adds_full_page_callout_when_bbox_is_unavailable() -> None:
         )
 
         visible_text = "\n".join(
-            str(
-                annotation.info.get(
-                    "content",
-                    "",
-                )
-            )
-            for annotation in free_text_annotations
+            annotation.get_text() for annotation in free_text_annotations
         )
 
-        assert "Проверить лист целиком." in visible_text
+        assert "Проверить лист целиком." in " ".join(visible_text.split())
 
         assert "PDRD [" not in visible_text
-
-        help_annotation = next(
-            annotation for annotation in annotations if annotation.type[1] == "Text"
-        )
-
-        assert help_annotation.info["name"] == "Help"
-
-        assert (
-            "Точное место автоматически "
-            "не локализовано." in help_annotation.info["content"]
-        )
 
         assert all(
             (annotation.rect & page.rect).is_empty is False
@@ -298,3 +385,41 @@ def test_writer_adds_full_page_callout_when_bbox_is_unavailable() -> None:
 
     finally:
         document.close()
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_automatic_card_appearance_is_horizontal_on_rotated_sheet(rotation):
+    """Автоматическая карточка и номер компенсируют поворот физического листа."""
+    with fitz.open() as original:
+        page = original.new_page(width=842, height=595)
+        page.set_rotation(rotation)
+        source = original.tobytes()
+    annotation = PdfFindingAnnotation(
+        1,
+        "auto-rotation",
+        1,
+        "CHECK THIS PIPE",
+        "Полное замечание",
+        (PdfNormalizedBoundingBox(100, 100, 200, 200),),
+    )
+    result = PyMuPdfAnnotationWriter().build(
+        content=source,
+        annotations=(annotation,),
+        report=PdfTextReport("Отчёт", (), "", (), ()),
+    )
+    with fitz.open(stream=result, filetype="pdf") as document:
+        page = document[0]
+        notes = [a for a in page.annots() if a.type[1] == "FreeText"]
+        assert len(notes) == 2
+        for note in notes:
+            assert note.rotation == rotation if rotation else note.rotation in {-1, 0}
+            lines = [
+                line
+                for block in note.get_text("dict")["blocks"]
+                for line in block.get("lines", [])
+            ]
+            assert lines
+            for line in lines:
+                # get_text читает локальный appearance аннотации; поворот листа
+                # компенсируется её Rotate, а не повторным умножением этой линии.
+                assert line["dir"] == pytest.approx((1, 0), abs=0.001)

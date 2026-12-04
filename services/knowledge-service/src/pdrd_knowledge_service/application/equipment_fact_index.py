@@ -51,9 +51,11 @@ class EquipmentFactIndex:
         pages: list[dict[str, Any]],
         vision_facts: tuple[dict[str, Any], ...] = (),
         should_stop: Callable[[], Awaitable[bool]] | None = None,
+        reference_mode: bool = False,
+        isolated: bool = False,
     ) -> dict[str, Any]:
         """Извлекает один раз для текущей пары версий схемы и алгоритма."""
-        cached = await self.cache.get(source_id)
+        cached = None if isolated else await self.cache.get(source_id)
         if cached is not None:
             if (
                 cached["document_sha256"] != sha256
@@ -65,7 +67,7 @@ class EquipmentFactIndex:
             return {**cached, "cache_hit": True}
         ranked_pages: tuple[int, ...] = ()
         retrieval_status = "disabled"
-        if self.semantic_index is not None:
+        if self.semantic_index is not None and not isolated:
             try:
                 ranked_pages = await self.semantic_index.rank_pages(
                     source_id=source_id,
@@ -91,6 +93,7 @@ class EquipmentFactIndex:
             model=model,
             variant=variant,
             pages=ordered_pages,
+            reference_mode=reference_mode,
         )
         visual_only = not facts and bool(vision_facts)
         if visual_only:
@@ -111,6 +114,15 @@ class EquipmentFactIndex:
             "status": "ready" if facts and not visual_only else "needs_review",
             "facts": facts,
         }
+        if not facts or isolated:
+            # Пустой результат не является immutable-набором доказательств:
+            # следующий адресный проход того же SHA должен иметь шанс его получить.
+            return {
+                **result,
+                "cache_hit": False,
+                "retrieval_status": retrieval_status,
+                "retrieved_pages": ranked_pages,
+            }
         await self.cache.save(result)
         persisted = await self.cache.get(source_id)
         if persisted is None:

@@ -5,16 +5,35 @@
 import json
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
+from pdrd_analysis_service.application.candidate_fates import final_candidate_fates
+from pdrd_analysis_service.application.candidate_trace import trace_candidate
+from pdrd_analysis_service.application.engineering_program import (
+    equipment_review_question,
+    finalize_arithmetic_candidate,
+    protected_equipment_question,
+    protected_table_question,
+    verified_equipment_check,
+    verified_programmatic_check,
+)
+from pdrd_analysis_service.application.evidence_audit import (
+    diagnostic_record,
+    evidence_audit,
+    finalize_evidence_candidate,
+    protected_evidence_question,
+)
+from pdrd_analysis_service.application.final_evidence import audit_final_findings
 from pdrd_analysis_service.application.json_schemas import (
     build_finalization_schema,
 )
 from pdrd_analysis_service.application.ports.vision_model import (
     StructuredVisionModel,
     VisionModelError,
+    VisionModelOutputBudgetError,
 )
+from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.application.prompts import (
     build_finalization_prompt,
 )
@@ -27,6 +46,20 @@ from pdrd_analysis_service.domain.analysis import (
     FinalFinding,
     FindingDraft,
     NormativeSource,
+)
+from pdrd_analysis_service.domain.engineering_assertion import (
+    deterministic_unit_mismatch,
+    read_assertion,
+)
+from pdrd_analysis_service.domain.engineering_claims import (
+    REVIEW_REASON_CODES,
+    false_numeric_claim,
+    unsupported_engineering_claim,
+)
+from pdrd_analysis_service.domain.evidence_audit import (
+    deterministic_purpose_mismatch,
+    deterministic_table_discrepancy,
+    diagnostic_language,
 )
 
 _NORMATIVE_REFERENCE_PATTERN = re.compile(
@@ -171,7 +204,7 @@ def _fallback_recommendation(
     """Возвращает безопасную исходную рекомендацию."""
     recommendation = finding.recommendation_draft.strip()
 
-    if recommendation:
+    if recommendation and false_numeric_claim(recommendation) is None:
         return recommendation
 
     return (
@@ -190,23 +223,34 @@ def _safe_generated_text(
     """Не допускает неподтверждённые нормативные ссылки в свободный текст."""
     normalized_generated = generated.strip()
 
-    if (
-        normalized_generated
-        and _NORMATIVE_REFERENCE_PATTERN.search(
-            normalized_generated,
+    reference = re.compile(
+        r"\b(?:ГОСТ(?:\s+Р)?|GOST(?:\s+R)?|СП|SP|СНиП|SNIP|ПУЭ|PUE)\s+\d[\d.\-/]*", re.I
+    )
+    # Упоминание СП без номера и дословная ссылка самого проекта не являются
+    # придуманным нормативным основанием. Проверяем новые обозначения отдельно.
+    allowed = {match.casefold() for match in reference.findall(fallback)}
+    invented = {
+        match.casefold() for match in reference.findall(normalized_generated)
+    } - allowed
+    unfinished = (
+        normalized_generated.endswith(("...", "…", ",", ":", ";", "—"))
+        or normalized_generated.count("«") != normalized_generated.count("»")
+        or normalized_generated.count("(") != normalized_generated.count(")")
+        or bool(
+            re.search(
+                r"\s(?:и|или|для|при|по|согласно|в|на)\s*$", normalized_generated, re.I
+            )
         )
-        is None
-    ):
+    )
+    if normalized_generated and not invented and not unfinished:
         return normalized_generated
 
     normalized_fallback = fallback.strip()
 
-    if (
-        normalized_fallback
-        and _NORMATIVE_REFERENCE_PATTERN.search(
-            normalized_fallback,
-        )
-        is None
+    if normalized_fallback and (
+        not reference.search(normalized_fallback)
+        or "«" in normalized_fallback
+        or re.search(r"указан|ссылк|назван|упомянут", normalized_fallback, re.I)
     ):
         return normalized_fallback
 
@@ -377,6 +421,8 @@ def _can_split_finalization_error(
     error: VisionModelError,
 ) -> bool:
     """Разрешает split только для ошибок, зависящих от размера batch."""
+    if isinstance(error, VisionModelOutputBudgetError):
+        return True
     message = str(
         error,
     )
@@ -412,6 +458,84 @@ def _is_protected_duplicate_review(finding: FindingDraft) -> bool:
         and exact_tag.search(finding.evidence) is not None
         and "повтор" in combined_text
         and "текст" in finding.evidence.casefold()
+    )
+
+
+def _is_protected_factual_review(finding: FindingDraft) -> bool:
+    """Сохраняет конкретное подозрение с проверенным исходным evidence, не объявляя его нарушением."""
+    if protected_evidence_question(finding):
+        return True
+    if protected_table_question(finding) or verified_programmatic_check(finding):
+        return True
+    if verified_equipment_check(finding) or protected_equipment_question(finding):
+        return True
+    if _is_protected_duplicate_review(finding):
+        return True
+    assertion = read_assertion(finding.origin_assertions)
+    if assertion is not None and assertion.claim_type == "contradiction":
+        if (
+            assertion.verification == "deterministic"
+            and assertion.verification_rule == "explicit_table_discrepancy"
+            and deterministic_table_discrepancy(
+                assertion,
+                page_texts={
+                    int(page): text
+                    for origin in finding.origin_assertions
+                    if origin.get("origin") == "engineering_evidence_audit"
+                    for page, text in origin.get("page_texts", {}).items()
+                },
+            )
+        ):
+            return True
+        if (
+            assertion.verification == "deterministic"
+            and assertion.verification_rule == "explicit_system_purpose"
+            and deterministic_purpose_mismatch(
+                assertion,
+                page_texts={
+                    int(page): text
+                    for origin in finding.origin_assertions
+                    if origin.get("origin") == "engineering_evidence_audit"
+                    for page, text in origin.get("page_texts", {}).items()
+                },
+            )
+        ):
+            return True
+        if (
+            assertion.verification == "deterministic"
+            and assertion.verification_rule == "unit_equivalence"
+            and all(
+                item.fact.extraction_method in {"pdf_text", "pdf_table"}
+                for item in assertion.observations
+            )
+            and deterministic_unit_mismatch(assertion)
+        ):
+            return True
+        if (
+            assertion.verification == "semantic"
+            and assertion.verification_rule == "cross_page_comparability"
+            and any(
+                origin.get("origin") == "cross_page_validation"
+                and origin.get("comparability_checked") is True
+                for origin in finding.origin_assertions
+            )
+        ):
+            return True
+    return (
+        finding.status == "needs_review"
+        and bool(finding.comment.strip() and finding.evidence.strip())
+        and not finding.basis_sources
+        and not finding.technical_assignment_basis_sources
+        and not finding.user_package_basis_sources
+        and false_numeric_claim(finding.comment) is None
+        and any(
+            item.get("origin") == "engineering_verification"
+            and item.get("evidence_grounded") is True
+            and item.get("conclusion_verified") is True
+            and item.get("verification_rule")
+            in {"unit_equivalence", "explicit_system_purpose"}
+            for item in finding.origin_assertions
+        )
     )
 
 
@@ -467,6 +591,97 @@ class FinalizeFindings:
                 "finalization batch_size должен быть положительным.",
             )
 
+        candidate_count = len(findings)
+        original_candidates = findings
+        from pdrd_analysis_service.application.use_cases.document_context import (
+            merge_cross_page_findings,
+        )
+
+        grouped = {}
+        for finding in findings:
+            grouped.setdefault(finding.page, []).append(finding)
+        merged = merge_cross_page_findings(
+            page_findings={page: tuple(rows) for page, rows in grouped.items()},
+            cross_findings=(),
+            stage="pre_finalization_deduplication",
+        )
+        order = {
+            item.finding_id: index for index, item in enumerate(original_candidates)
+        }
+        findings = tuple(
+            sorted(
+                (finding for rows in merged.values() for finding in rows),
+                key=lambda item: order[item.finding_id],
+            )
+        )
+        pre_merged_count = len(original_candidates) - len(findings)
+        # Поиск N/E выполнен до объединения: его результаты принадлежат всем маршрутам.
+        experience_by_finding = dict(experience_by_finding)
+        normative_candidates_by_finding = dict(normative_candidates_by_finding or {})
+        for finding in findings:
+            identifiers = [
+                finding.finding_id,
+                *(
+                    origin["finding_id"]
+                    for origin in finding.origin_assertions
+                    if origin.get("origin") == "merged_finding"
+                    and origin.get("finding_id")
+                ),
+            ]
+            for mapping in (experience_by_finding, normative_candidates_by_finding):
+                combined = []
+                for identifier in identifiers:
+                    combined.extend(
+                        source
+                        for source in mapping.get(identifier, ())
+                        if source not in combined
+                    )
+                if combined:
+                    mapping[finding.finding_id] = tuple(combined)
+        pre_rejected = []
+        accepted = []
+        for finding in findings:
+            finding = finalize_arithmetic_candidate(finding)
+            finding = equipment_review_question(finding)
+            finding = finalize_evidence_candidate(finding)
+            diagnostic = diagnostic_record(finding)
+            if diagnostic is not None:
+                pre_rejected.append(diagnostic)
+                continue
+            reason = (
+                "invalid_programmatic_proof"
+                if any(
+                    origin.get("origin") == "programmatic_engineering_check"
+                    for origin in finding.origin_assertions
+                )
+                and not verified_programmatic_check(finding)
+                else None
+                if finding.status == "hypothesis"
+                and any(
+                    origin.get("review_kind") == "table_arithmetic"
+                    for origin in finding.origin_assertions
+                )
+                else unsupported_engineering_claim(finding.comment)
+            )
+            if reason is not None:
+                pre_rejected.append(
+                    {
+                        "finding_id": finding.finding_id,
+                        "page": finding.page,
+                        "reason": reason,
+                    }
+                )
+                trace_candidate(
+                    "finalization",
+                    finding.finding_id,
+                    page=finding.page,
+                    decision="reject",
+                    reason=reason,
+                )
+            else:
+                accepted.append(finding)
+        findings = tuple(accepted)
+
         if not findings:
             return (
                 "",
@@ -480,10 +695,13 @@ class FinalizeFindings:
                     "batch_execution_count": 0,
                     "fallback_count": 0,
                     "deterministic_review_count": 0,
-                    "candidate_count": 0,
+                    "candidate_count": candidate_count,
+                    "candidate_fates": final_candidate_fates(
+                        original_candidates, (), pre_rejected
+                    ),
                     "kept_count": 0,
-                    "rejected_count": 0,
-                    "rejected_findings": [],
+                    "rejected_count": len(pre_rejected),
+                    "rejected_findings": pre_rejected,
                     "vlm_call_count": 0,
                     "successful_vlm_call_count": 0,
                     "failed_vlm_call_count": 0,
@@ -495,15 +713,7 @@ class FinalizeFindings:
         # Проверенная текстом запись остаётся осторожным фактическим
         # замечанием; все прочие кандидаты проходят неизменный quality gate.
         protected = tuple(
-            finding
-            for finding in findings
-            if _is_protected_duplicate_review(finding)
-            or finding.category == "document_consistency"
-            or (
-                finding.category == "equipment"
-                and finding.status == "confirmed"
-                and finding.equipment_documentation_basis_sources
-            )
+            finding for finding in findings if _is_protected_factual_review(finding)
         )
         eligible_experience = {
             finding_id: tuple(
@@ -529,6 +739,41 @@ class FinalizeFindings:
             normative_candidates_by_finding=raw_candidate_groups,
             legacy_candidates=normative_candidates,
         )
+        # Вопрос не требует редактора, но уже найденные N/E нельзя потерять при обходе модели.
+        # Сохраняем их как непроверенные подсказки, не назначая нормативным основанием.
+        retrieved_candidates = {
+            finding.finding_id: raw_candidate_groups.get(finding.finding_id)
+            or (normative_candidates if len(findings) == 1 else ())
+            for finding in findings
+        }
+        findings = tuple(
+            replace(
+                finding,
+                origin_assertions=(
+                    *finding.origin_assertions,
+                    {
+                        "origin": "unverified_enrichment_context",
+                        "normative_candidates": [
+                            asdict(source)
+                            for source in retrieved_candidates[finding.finding_id]
+                        ],
+                        "experience_candidates": [
+                            asdict(source)
+                            for source in experience_by_finding.get(
+                                finding.finding_id, ()
+                            )
+                        ],
+                    },
+                ),
+            )
+            if protected_evidence_question(finding)
+            and (
+                retrieved_candidates[finding.finding_id]
+                or experience_by_finding.get(finding.finding_id)
+            )
+            else finding
+            for finding in findings
+        )
 
         # Проверенные текстом повторы проходят модель только ради finding-local
         # нормативного обоснования. Без найденных кандидатов их путь остаётся
@@ -537,16 +782,13 @@ class FinalizeFindings:
             finding
             for finding in findings
             if finding.status != "hypothesis"
+            and not protected_evidence_question(finding)
+            and not protected_table_question(finding)
+            and not verified_programmatic_check(finding)
+            and not verified_equipment_check(finding)
+            and not protected_equipment_question(finding)
             and (
-                (
-                    not _is_protected_duplicate_review(finding)
-                    and finding.category != "document_consistency"
-                    and not (
-                        finding.category == "equipment"
-                        and finding.status == "confirmed"
-                        and finding.equipment_documentation_basis_sources
-                    )
-                )
+                (not _is_protected_factual_review(finding))
                 or normalized_candidate_groups.get(finding.finding_id)
             )
         )
@@ -585,7 +827,7 @@ class FinalizeFindings:
                 str,
                 object,
             ]
-        ] = []
+        ] = list(pre_rejected)
 
         vlm_call_count = 0
         successful_vlm_call_count = 0
@@ -640,13 +882,7 @@ class FinalizeFindings:
         final_items = [
             ordinary_by_id.get(finding.finding_id, self._fallback(finding))
             for finding in findings
-            if _is_protected_duplicate_review(finding)
-            or finding.category == "document_consistency"
-            or (
-                finding.category == "equipment"
-                and finding.status == "confirmed"
-                and finding.equipment_documentation_basis_sources
-            )
+            if _is_protected_factual_review(finding)
             or finding.status == "hypothesis"
             or finding.finding_id in ordinary_by_id
         ]
@@ -656,6 +892,53 @@ class FinalizeFindings:
                 len(protected),
                 tuple(item.finding_id for item in protected),
             )
+        before_merge_count = len(final_items)
+        final_items, post_rejected = audit_final_findings(final_items, findings)
+        rejected_findings.extend(post_rejected)
+        merged_count = (
+            pre_merged_count
+            + before_merge_count
+            - len(final_items)
+            - len(post_rejected)
+        )
+        kept_ids = {item.finding_id for item in final_items}
+        merged_into = {
+            origin["finding_id"]: item.finding_id
+            for item in final_items
+            for origin in item.origin_assertions
+            if origin.get("origin") == "merged_finding"
+        }
+        reasons_by_id = {
+            item["finding_id"]: item.get("reason_code", "model_reject")
+            for item in rejected_findings
+        }
+        for finding in findings:
+            decision = (
+                "keep"
+                if finding.finding_id in kept_ids
+                else "merge"
+                if finding.finding_id in merged_into
+                else "reject"
+            )
+            for origin in finding.origin_assertions or ({},):
+                trace_candidate(
+                    "finalization",
+                    str(origin.get("candidate_id") or finding.finding_id),
+                    page=finding.page,
+                    decision=decision,
+                    reason="semantic_review"
+                    if decision == "keep"
+                    else "same_engineering_assertion"
+                    if decision == "merge"
+                    else str(reasons_by_id.get(finding.finding_id, "model_reject")),
+                    merged_into=merged_into.get(finding.finding_id),
+                    finding_id=finding.finding_id,
+                    locations=len(finding.evidence_locations),
+                    sources=len(finding.basis_sources)
+                    + len(finding.technical_assignment_basis_sources)
+                    + len(finding.user_package_basis_sources)
+                    + len(finding.document_context_basis_sources),
+                )
 
         if isolated_enrichment:
             normative_candidates_count = sum(
@@ -735,9 +1018,21 @@ class FinalizeFindings:
                 ),
                 "fallback_count": fallback_count,
                 "deterministic_review_count": len(protected),
-                "candidate_count": len(
-                    findings,
+                "candidate_count": candidate_count,
+                "candidate_fates": final_candidate_fates(
+                    original_candidates, final_items, rejected_findings
                 ),
+                "normative_route": {
+                    "confirmed_input": sum(
+                        item.status == "confirmed" and bool(item.basis_sources)
+                        for item in original_candidates
+                    ),
+                    "confirmed_output": sum(
+                        item.status == "confirmed" and bool(item.basis_sources)
+                        for item in final_items
+                    ),
+                },
+                "merged_count": merged_count,
                 "kept_count": len(
                     final_items,
                 ),
@@ -821,48 +1116,10 @@ class FinalizeFindings:
                     text_limit=(self.experience_context_limit),
                 )
 
-                prompt += f"""
-
-FINDING-LOCAL NORMATIVE CANDIDATES:
-{local_candidates_json}
-
-КРИТИЧЕСКИ ВАЖНО ДЛЯ FINDING-LOCAL ENRICHMENT:
-
-- в этом batch обрабатывается несколько независимых findings;
-
-- массив normative_candidates внутри каждого объекта
-  FINDING-LOCAL NORMATIVE CANDIDATES относится ТОЛЬКО
-  к finding_id этого же объекта;
-
-- N-source одного finding запрещено использовать
-  для другого finding;
-
-- top-level NORMATIVE CANDIDATES из основной DATA
-  для этого режима намеренно пуст;
-
-- существующие normative_basis внутри finding
-  также относятся только к этому finding;
-
-- названия и номера ГОСТ, СП, ПУЭ, СНиП
-  НЕ пиши в comment и recommendation;
-
-- подтверждённый норматив показывается пользователю
-  отдельно через normative_source_ids,
-  basis и basis_sources;
-
-- comment описывает проблему,
-  recommendation описывает действие;
-
-- если подходящего N нет,
-  candidate всё равно обязательно возвращается
-  как JSON item;
-
-- отсутствие N само по себе НЕ является
-  причиной decision=reject;
-
-- decision=reject допустим только по правилам
-  candidate quality gate из основного prompt.
-""".rstrip()
+                prompt += instruction(
+                    "finalization.normative",
+                    local_candidates_json=local_candidates_json,
+                ).rstrip()
 
             generation = await self.vision_model.generate_json(
                 prompt=prompt,
@@ -880,6 +1137,10 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
                 ),
                 image_bytes=None,
             )
+            if generation.metrics.done_reason == "length":
+                raise VisionModelOutputBudgetError(
+                    "Финализация достигла предела вывода.", metrics=generation.metrics
+                )
 
         except VisionModelError as error:
             if len(
@@ -934,6 +1195,12 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
                             "error": str(
                                 error,
                             )[:1200],
+                            **(
+                                error.metrics.as_dict()
+                                if isinstance(error, VisionModelOutputBudgetError)
+                                and error.metrics
+                                else {}
+                            ),
                         },
                         *left.metrics,
                         *right.metrics,
@@ -953,6 +1220,8 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
                     ),
                 )
 
+            if isinstance(error, VisionModelOutputBudgetError):
+                raise
             fallback_findings = tuple(
                 self._fallback(
                     finding,
@@ -1053,7 +1322,7 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
                 )
             ).strip()
 
-            if _is_protected_duplicate_review(finding) and decision != "keep":
+            if _is_protected_factual_review(finding) and decision != "keep":
                 final_items.append(self._fallback(finding))
                 batch_fallback_count += 1
                 continue
@@ -1064,6 +1333,11 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
                         "finding_id": finding.finding_id,
                         "page": finding.page,
                         "reason": rejection_reason,
+                        **(
+                            {"reason_code": item["reason_code"]}
+                            if item.get("reason_code") in REVIEW_REASON_CODES
+                            else {}
+                        ),
                     }
                 )
 
@@ -1076,7 +1350,7 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
                 normative_candidates=(candidate_groups.get(finding.finding_id, ())),
                 guard_normative_free_text=isolated_enrichment,
             )
-            if _is_protected_duplicate_review(finding):
+            if _is_protected_factual_review(finding):
                 finalized = replace(
                     finalized,
                     category=finding.category,
@@ -1129,13 +1403,20 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
         finding: FindingDraft,
     ) -> FinalFinding:
         """Возвращает исходный finding без потери evidence."""
+        assertion = read_assertion(finding.origin_assertions)
         return FinalFinding(
             finding_id=finding.finding_id,
             page=finding.page,
             page_type=finding.page_type,
             category=finding.category,
             severity=finding.severity,
-            status=finding.status,
+            status="needs_review"
+            if finding.status != "hypothesis"
+            and (
+                (assertion is not None and assertion.verification == "unverified")
+                or (assertion is None and finding.category == "document_consistency")
+            )
+            else finding.status,
             comment=finding.comment,
             evidence=finding.evidence,
             recommendation=(
@@ -1263,6 +1544,16 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
         finding_category = finding.category
 
         normalized_status = finding.status
+        if unsupported_engineering_claim(comment) is not None or diagnostic_language(
+            comment
+        ):
+            # Редактор не имеет права заменить корректного кандидата ложным вычислением.
+            comment = finding.comment
+            recommendation = _fallback_recommendation(finding)
+        if false_numeric_claim(recommendation) is not None or diagnostic_language(
+            recommendation
+        ):
+            recommendation = _fallback_recommendation(finding)
 
         has_customer_basis = bool(
             finding.technical_assignment_basis_sources
@@ -1278,9 +1569,54 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
             if not has_customer_basis and finding.category != "document_consistency":
                 normalized_status = "needs_review"
 
-        if finding.category == "document_consistency":
+        if _is_protected_factual_review(finding):
             comment = finding.comment
             recommendation = _fallback_recommendation(finding)
+
+        origins = (
+            *finding.origin_assertions,
+            {
+                "origin": "finalization_model_output",
+                "finding_id": finding.finding_id,
+                "item": dict(item),
+            },
+        )
+        assertion = read_assertion(origins)
+        if assertion is None and finding.category == "document_consistency":
+            normalized_status = "needs_review"
+        audit = evidence_audit(finding)
+        if audit is not None:
+            # Редактор не может подменить проверенный предмет новой интерпретацией.
+            comment = finding.comment
+            recommendation = _fallback_recommendation(finding)
+            if audit["disposition"] != "supported":
+                normalized_status = "needs_review"
+        if assertion is not None:
+            if assertion.claim_type == "missing_justification":
+                normalized_status = "needs_review"
+            if (
+                assertion.verification == "unverified"
+                and audit is not None
+                and audit["status"] == "supported"
+            ):
+                assertion = replace(
+                    assertion,
+                    verification="semantic",
+                    verification_rule="final_comparability",
+                )
+                origins = (
+                    assertion.as_origin(),
+                    *(
+                        {**origin, "origin": "engineering_assertion_history"}
+                        for origin in origins
+                        if origin.get("origin") == "engineering_assertion"
+                    ),
+                    *(
+                        origin
+                        for origin in origins
+                        if origin.get("origin") != "engineering_assertion"
+                    ),
+                )
 
         return FinalFinding(
             finding_id=finding.finding_id,
@@ -1302,7 +1638,7 @@ FINDING-LOCAL NORMATIVE CANDIDATES:
                 finding.technical_assignment_basis_sources
             ),
             user_package_basis_sources=(finding.user_package_basis_sources),
-            origin_assertions=finding.origin_assertions,
+            origin_assertions=origins,
             object_ref=finding.object_ref,
             evidence_locations=finding.evidence_locations,
             document_context_source_ids=finding.document_context_source_ids,

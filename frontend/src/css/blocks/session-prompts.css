@@ -1,0 +1,60 @@
+/* frontend/src/css/blocks/session-prompts.css */
+
+.session-prompts {
+  width: min(64rem, calc(100% - 2rem));
+  max-height: 92dvh;
+  padding: clamp(0.75rem, 3vw, 1.5rem);
+  border: 1px solid #ccd6e4;
+  border-radius: 12px;
+  color: #172943;
+  background: #fff;
+  overflow: auto;
+}
+.session-prompts::backdrop { background: #17294380; }
+.session-prompts__heading, .session-prompts__footer, .session-prompts__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.session-prompts__heading h2 { margin: 0; }
+.session-prompts__group { display: block; margin: 0.75rem 0; }
+.session-prompts__tabs {
+  display: flex;
+  gap: 0.375rem;
+  max-height: 8rem;
+  overflow: auto;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+.session-prompts button, .session-prompts select {
+  padding: 0.4rem 0.65rem;
+  border: 1px solid #aabad0;
+  border-radius: 6px;
+  background: #f4f7fb;
+  color: inherit;
+  font: inherit;
+}
+.session-prompts button[aria-selected="true"], .session-prompts .session-prompts__apply {
+  background: #245bb1;
+  color: #fff;
+}
+.session-prompts button:disabled, .session-prompts-trigger button:disabled { opacity: 0.55; }
+.session-prompts-trigger button:disabled { pointer-events: none; }
+.session-prompts__label { font-weight: 700; }
+.session-prompts__meta { color: #4d607b; font-size: 0.875rem; overflow-wrap: anywhere; }
+.session-prompts__editor {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 12rem;
+  height: 40dvh;
+  resize: vertical;
+  padding: 0.75rem;
+  border: 1px solid #aabad0;
+  border-radius: 6px;
+  font: 0.95rem/1.5 monospace;
+}
+.session-prompts__status { min-height: 1.25rem; }
+.session-prompts__footer { justify-content: flex-end; }

@@ -49,6 +49,10 @@ class AnalysisRequestArtifacts:
 class AnalysisArtifactStore(Protocol):
     """Контракт хранения входных файлов и результата анализа."""
 
+    async def load_prompt_snapshot(self, document_id: UUID) -> tuple[str, str] | None:
+        """Читает capability и снимок без загрузки исходных документов."""
+        ...
+
     async def save_request(
         self,
         *,

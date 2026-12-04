@@ -66,6 +66,12 @@ class IdentityInput(BaseModel):
     model_status: str = "confirmed"
     variant_kind: str = "execution"
     article: str = Field(default="", max_length=200)
+    item_type: str = Field(
+        default="serial_equipment",
+        pattern="^(serial_equipment|standard_product|material|prefabricated_structure|designed_structure|unidentified)$",
+    )
+    name: str = Field(default="", max_length=200)
+    reference: str = Field(default="", max_length=100)
 
 
 class ResumeRequest(BaseModel):
@@ -91,6 +97,7 @@ class StartRequest(BaseModel):
 
     identities: list[IdentityInput] = Field(max_length=1000)
     allow_unverified: bool = False
+    isolated_prompts: bool = False
 
 
 def create_app(
@@ -119,9 +126,10 @@ def create_app(
         await repository.is_ready()
         await repository.recover_interrupted()
         catalog = PostgresEquipmentCatalog(engine, config.storage_root)
+        search = SearxngSearch(client, config.searxng_url)
         resolver = ResolveEquipment(
             catalog=catalog,
-            search=SearxngSearch(client, config.searxng_url),
+            search=search,
             downloader=SafeDocumentDownloader(max_bytes=config.max_download_bytes),
             inspector=DocumentServiceInspector(
                 client, config.document_service_url, catalog=catalog
@@ -134,12 +142,15 @@ def create_app(
                 client,
                 config.document_service_url,
                 config.analysis_service_url,
+                prompt_internal_key=config.internal_key.get_secret_value(),
             ),
             limits=SearchLimits(
                 downloads=config.max_downloads,
                 total_queries=config.max_queries,
                 vision_calls=config.max_vision_calls,
                 urls_per_query=config.max_urls_per_query,
+                discovery_depth=config.discovery_depth,
+                links_per_page=config.links_per_page,
             ),
         )
         jobs = SearchJobService(
@@ -157,10 +168,13 @@ def create_app(
             batch_size=config.batch_size,
             adaptive_vision_ceiling=config.adaptive_vision_ceiling,
             max_resume_runs=config.max_resume_runs,
+            pages_per_model=config.pages_per_model,
+            extractions_per_model=config.extractions_per_model,
         )
         app.state.jobs = jobs
         app.state.sources = PostgresSourceManager(engine)
         app.state.catalog = catalog
+        app.state.web_search = search
         await jobs.start_queue()
         try:
             yield
@@ -200,7 +214,7 @@ def create_app(
 
     @app.get("/health/ready")
     async def ready(request: Request) -> dict[str, str]:
-        """Проверяет доступность PostgreSQL и конфигурации."""
+        """Различает готовность хранилища и доступность общего SearXNG."""
         if service is not None:
             return {"status": "ready"}
         if not config.internal_key.get_secret_value():
@@ -211,6 +225,13 @@ def create_app(
                 raise RuntimeError("Хранилище не готово.")
         except Exception as error:
             raise HTTPException(503, "Хранилище оборудования недоступно.") from error
+        try:
+            await request.app.state.web_search.is_ready()
+        except (httpx.HTTPError, ValueError) as error:
+            raise HTTPException(
+                503,
+                "Общий SearXNG недоступен: проверьте профиль ai-search и сеть ai-shared.",
+            ) from error
         return {"status": "ready"}
 
     def sources(request: Request) -> PostgresSourceManager:
@@ -286,7 +307,12 @@ def create_app(
             EquipmentIdentity(**item.model_dump()) for item in body.identities
         ]
         try:
-            state = await worker.start(job_id, identities, body.allow_unverified)
+            state = await worker.start(
+                job_id,
+                identities,
+                body.allow_unverified,
+                **({"isolated_prompts": True} if body.isolated_prompts else {}),
+            )
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
         return jsonable_encoder(state)

@@ -21,6 +21,14 @@ from pdrd_equipment_search_service.domain.equipment import (
 class EquipmentCatalog(Protocol):
     """Хранит доверие, локальные документы и версии."""
 
+    async def cache_candidate_download(self, document: DownloadedDocument) -> None:
+        """Сохраняет bytes кандидата до оценки применимости без выдачи доверия."""
+
+    async def load_candidate_download(
+        self, digest: str, media_type: str, url: str
+    ) -> DownloadedDocument | None:
+        """Читает прежний content-addressed blob с проверкой SHA."""
+
     async def source_blocked(self, hostname: str) -> bool:
         """Запрещает заблокированный домен при неизвестном производителе."""
 
@@ -58,6 +66,11 @@ class EquipmentCatalog(Protocol):
     async def document_vision_facts(self, source_id: str) -> tuple[dict[str, Any], ...]:
         """Читает визуальную транскрипцию неизменённого snapshot."""
 
+    async def load_document(
+        self, source_id: str
+    ) -> tuple[DocumentSnapshot, bytes, str]:
+        """Читает исходные байты с повторной проверкой SHA для адресного извлечения."""
+
     async def save_document(
         self,
         identity: EquipmentIdentity,
@@ -65,6 +78,8 @@ class EquipmentCatalog(Protocol):
         downloaded: DownloadedDocument,
         inspection: DocumentInspection,
         trust_status: str,
+        *,
+        job_scope: str | None = None,
     ) -> DocumentSnapshot:
         """Создаёт или переиспользует неизменяемый snapshot по SHA-256."""
 
@@ -79,12 +94,13 @@ class EquipmentFactIndex(Protocol):
         pages: tuple[tuple[int, str], ...],
         *,
         vision_facts: tuple[dict[str, Any], ...] = (),
+        isolated: bool = False,
     ) -> tuple[str, tuple[dict[str, Any], ...]]:
         """Возвращает статус и факты конкретного snapshot."""
 
 
 class WebSearch(Protocol):
-    """Ищет ссылки через локальный SearXNG."""
+    """Ищет ссылки через общий SearXNG в сети ai-shared."""
 
     async def search(self, query: str, limit: int) -> tuple[SearchHit, ...]:
         """Возвращает ограниченный список ссылок."""

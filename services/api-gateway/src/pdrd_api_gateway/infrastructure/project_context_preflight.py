@@ -68,6 +68,8 @@ class HttpProjectContextPreflightCoordinator(
         file_name: str,
         start_page: int,
         end_page: int,
+        prompt_version: str | None = None,
+        prompt_snapshot_ref: str | None = None,
     ) -> ProjectContextPreflightResult:
         """Проверяет диапазон и гарантирует ready reusable cache."""
         if not pdf_content:
@@ -110,6 +112,7 @@ class HttpProjectContextPreflightCoordinator(
                         uuid4(),
                     ),
                     "enabled": True,
+                    **({"prompt_version": prompt_version} if prompt_version else {}),
                     "pages": pages,
                 },
             )
@@ -149,6 +152,9 @@ class HttpProjectContextPreflightCoordinator(
             validation = await self._post_json(
                 client=client,
                 url=(f"{self._analysis_base_url}/internal/v1/project-context/validate"),
+                headers={"X-PDRD-Prompt-Snapshot": prompt_snapshot_ref}
+                if prompt_snapshot_ref
+                else None,
                 json_payload={
                     "enabled": True,
                     "pages": pages,
@@ -176,6 +182,9 @@ class HttpProjectContextPreflightCoordinator(
                         "context_id": context_id,
                         "enabled": True,
                         "cache_key": cache_key,
+                        **(
+                            {"prompt_version": prompt_version} if prompt_version else {}
+                        ),
                         "validation": (
                             self._validation_snapshot(
                                 validation,
@@ -362,6 +371,7 @@ class HttpProjectContextPreflightCoordinator(
         *,
         client: httpx.AsyncClient,
         url: str,
+        headers: dict[str, str] | None = None,
         json_payload: dict[
             str,
             object,
@@ -392,6 +402,7 @@ class HttpProjectContextPreflightCoordinator(
                 json=json_payload,
                 files=files,
                 data=data,
+                headers=headers,
             )
 
         except (

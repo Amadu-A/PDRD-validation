@@ -39,6 +39,7 @@ class EquipmentSearchClient:
         document_id: UUID,
         identities: list[dict],
         allow_unverified: bool,
+        isolated_prompts: bool = False,
     ) -> dict[str, Any]:
         """Идемпотентно запускает поиск моделей из Understanding."""
         async with httpx.AsyncClient(
@@ -51,6 +52,7 @@ class EquipmentSearchClient:
                 json={
                     "identities": identities,
                     "allow_unverified": allow_unverified,
+                    **({"isolated_prompts": True} if isolated_prompts else {}),
                 },
             )
             response.raise_for_status()

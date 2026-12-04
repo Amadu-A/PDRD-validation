@@ -2,6 +2,7 @@
 
 """Unit tests durable analysis progress checkpoints."""
 
+from datetime import timedelta
 from uuid import (
     UUID,
     uuid4,
@@ -132,6 +133,62 @@ def build_processing_job() -> AnalysisJob:
     job.mark_processing()
 
     return job
+
+
+@pytest.mark.parametrize("state", ["processing", "cancelled", "expired", "completed"])
+async def test_read_control_preserves_stage_and_uses_job_lifecycle(state):
+    """Поиск читает оставшееся время и отмену, не откатывая T-first и не продлевая задание."""
+    job = build_processing_job()
+    job.progress_stage = AnalysisProgressStage.CHECKING_TECHNICAL_ASSIGNMENT
+    if state == "expired":
+        job.created_at -= timedelta(seconds=100)
+    elif state == "cancelled":
+        job.mark_cancelled()
+    elif state == "completed":
+        job.status = AnalysisJobStatus.COMPLETED
+    factory = FakeUnitOfWorkFactory(jobs={job.document_id: job})
+    control = await UpdateAnalysisProgress(factory).get_control(
+        document_id=job.document_id, max_runtime_seconds=60
+    )
+    assert control["job_id"] == str(job.id)
+    assert control["cancelled"] is (state == "cancelled")
+    assert (control["remaining_seconds"] > 0) is (state == "processing")
+    assert job.progress_stage is AnalysisProgressStage.CHECKING_TECHNICAL_ASSIGNMENT
+    assert factory.counters == {"updates": 0, "commits": 0}
+
+
+async def test_gpu_wait_does_not_replace_stage_or_survive_late_callback() -> None:
+    """Очередь видна отдельно; запоздалый Understanding не откатывает T-first и его счётчики."""
+    job = build_processing_job()
+    factory = FakeUnitOfWorkFactory(jobs={job.document_id: job})
+    use_case = UpdateAnalysisProgress(factory)
+    await use_case.execute(
+        document_id=job.document_id,
+        stage=AnalysisProgressStage.CHECKING_TECHNICAL_ASSIGNMENT,
+        gpu={"waiting": 3, "running": 1},
+    )
+    assert job.progress_gpu == {"waiting": 3, "running": 1}
+    assert job.progress_stage is AnalysisProgressStage.CHECKING_TECHNICAL_ASSIGNMENT
+    result = await use_case.execute(
+        document_id=job.document_id,
+        stage=AnalysisProgressStage.UNDERSTANDING_SHEET,
+        gpu={"waiting": 0, "running": 0},
+    )
+    assert not result.changed and job.progress_gpu["waiting"] == 3
+    await use_case.execute(
+        document_id=job.document_id, stage=AnalysisProgressStage.RETRIEVING_REQUIREMENTS
+    )
+    assert job.progress_gpu == {}
+    job.mark_cancelled()
+    result = await use_case.execute(
+        document_id=job.document_id,
+        stage=AnalysisProgressStage.FINALIZING_FINDINGS,
+        gpu={"waiting": 0, "running": 1},
+    )
+    assert (
+        result.cancelled
+        and job.progress_stage is AnalysisProgressStage.RETRIEVING_REQUIREMENTS
+    )
 
 
 @pytest.mark.asyncio

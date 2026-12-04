@@ -7,6 +7,11 @@ import re
 from copy import deepcopy
 from typing import Any
 
+from pdrd_analysis_service.domain.specification_strategy import (
+    specification_parameters,
+    specification_strategy,
+)
+
 
 class SpecificationContractError(ValueError):
     """Нарушение полноты или геометрии переданной спецификации."""
@@ -45,7 +50,15 @@ def validated_specification(value: dict | None, page_number: int) -> dict | None
                 "Исходная строка не связана с физической страницей."
             )
         ids.append(row.get("row_id"))
-        _valid_region(row.get("bbox"))
+        if (
+            row.get("bbox") is None
+            and row.get("geometry_status") == "geometry_unresolved"
+            and specification.get("external_extraction", {}).get("provider")
+            == "spec_extracting_ai"
+        ):
+            pass
+        else:
+            _valid_region(row.get("bbox"))
     if any(
         not isinstance(identifier, str) or not identifier for identifier in ids
     ) or len(ids) != len(set(ids)):
@@ -89,7 +102,15 @@ def validated_specification(value: dict | None, page_number: int) -> dict | None
             not isinstance(identifier, str) for identifier in item["row_ids"]
         ) or len(item["row_ids"]) != len(set(item["row_ids"])):
             raise SpecificationContractError("В позиции повторены исходные строки.")
-        if not item.get("source_pages") or not item.get("source_regions"):
+        unresolved_external = (
+            item.get("geometry_status") == "geometry_unresolved"
+            and specification.get("external_extraction", {}).get("provider")
+            == "spec_extracting_ai"
+            and item.get("extraction_method") == "spec_service"
+        )
+        if not item.get("source_pages") or (
+            not item.get("source_regions") and not unresolved_external
+        ):
             raise SpecificationContractError(
                 "Позиция не связана с исходными страницами и областями."
             )
@@ -155,6 +176,7 @@ def table_equipment_records(
     """Создаёт EQ-идентичности из отдельных столбцов, сохраняя позиции одной модели отдельно."""
     result = []
     for item in specification["items"]:
+        strategy = specification_strategy(item)
         model, manufacturer = item.get("model", ""), item.get("manufacturer", "")
         model_confirmed = (
             bool(model)
@@ -170,7 +192,10 @@ def table_equipment_records(
         result.append(
             {
                 "manufacturer": manufacturer if maker_confirmed else "",
-                "model": model,
+                "model": strategy["search_model"],
+                "item_type": strategy["item_type"],
+                "search_name": strategy["search_name"],
+                "search_reference": strategy["search_reference"],
                 "variant": item.get("variant", ""),
                 "article": item.get("article", ""),
                 "variant_kind": "execution" if item.get("variant") else "none",
@@ -178,16 +203,21 @@ def table_equipment_records(
                 "object_ref": item.get("position") or item["item_id"],
                 "evidence_text": item["Caption"],
                 "manufacturer_evidence_text": manufacturer,
-                "confidence": 1.0 if model_confirmed else 0.0,
+                "confidence": 1.0 if strategy["search_confirmed"] else 0.0,
                 "status": "resolved"
                 if maker_confirmed and model_confirmed
                 else "needs_review",
-                "model_status": "confirmed" if model_confirmed else "needs_review",
+                "model_status": "confirmed"
+                if strategy["search_confirmed"]
+                else "needs_review",
                 "manufacturer_status": "explicit" if maker_confirmed else "unknown",
                 "entity_kind": "equipment",
                 "visual_regions": regions,
-                "parameters": item.get("parameters", []),
-                "extraction_method": "pdf_table",
+                "parameters": item.get("parameters")
+                or specification_parameters(item.get("name", "")),
+                "extraction_method": item.get("extraction_method", "pdf_table"),
+                "geometry_status": item.get("geometry_status", "resolved"),
+                "external_original": item.get("external_original"),
                 "specification_item_id": item["item_id"],
                 "source_pages": item["source_pages"],
                 "source_regions": item["source_regions"],

@@ -22,93 +22,25 @@ REPORT_JS = FRONTEND / "js" / "features" / "analysis" / "report.js"
 
 CATALOG_JS = FRONTEND / "js" / "features" / "normative" / "catalog.js"
 
-PROMPT_JS = FRONTEND / "js" / "features" / "normative" / "prompt.js"
+PROMPT_JS = FRONTEND / "js" / "features" / "session-prompts.js"
 
 MODAL_JS = FRONTEND / "js" / "components" / "modal.js"
 
 KNOWLEDGE_DOCKERFILE = REPOSITORY_ROOT / "services" / "knowledge-service" / "Dockerfile"
 
 
-def test_prompt_editor_hooks_exist() -> None:
-    """HTML содержит stable prompt editor hooks."""
-    content = INDEX_HTML.read_text(
-        encoding="utf-8",
-    )
-
-    required = (
-        "data-normative-prompt",
-        "data-normative-prompt-save",
-        "data-normative-prompt-restore",
-        "data-normative-prompt-status",
-    )
-
-    missing = [hook for hook in required if hook not in content]
-
-    assert not missing, "\n".join(
-        missing,
-    )
-
-
-def test_unmodified_system_prompt_is_not_forced_as_frontend_override() -> None:
-    """Неизменённый prompt должен браться Gateway из server-side section."""
-    prompt_content = PROMPT_JS.read_text(
-        encoding="utf-8",
-    )
-
-    form_content = FORM_JS.read_text(
-        encoding="utf-8",
-    )
-
-    required_prompt_markers = (
-        "readySectionId: null",
-        "dirtySections: new Set()",
-        "state.dirtySections.has(",
-        "promptOverrideEnabled: false",
-    )
-
-    missing = [
-        marker for marker in required_prompt_markers if marker not in prompt_content
-    ]
-
-    assert not missing, "\n".join(
-        missing,
-    )
-
-    assert "|| !state.dirtySections.has(" in prompt_content
-
-    assert "Всегда передаём рабочий текст как snapshot override." not in prompt_content
-
-    assert '"normative_prompt_override_enabled"' in form_content
-
-
-def test_dirty_working_prompt_can_go_to_analysis_as_snapshot_override() -> None:
-    """Только пользовательское изменение включает immutable override."""
-    prompt_content = PROMPT_JS.read_text(
-        encoding="utf-8",
-    )
-
-    form_content = FORM_JS.read_text(
-        encoding="utf-8",
-    )
-
-    required_prompt_markers = (
-        "updateDirtyState(",
-        "state.dirtySections.add(",
-        "state.dirtySections.delete(",
-        "promptOverrideEnabled: true",
-    )
-
-    missing = [
-        marker for marker in required_prompt_markers if marker not in prompt_content
-    ]
-
-    assert not missing, "\n".join(
-        missing,
-    )
-
-    assert "selection.promptOverrideEnabled" in form_content
-
-    assert '"normative_prompt_override"' in form_content
+def test_session_editor_replaces_the_normative_sidebar_editor() -> None:
+    """Главная страница использует одно окно и не передаёт текст в форме анализа."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    editor = PROMPT_JS.read_text(encoding="utf-8")
+    form = FORM_JS.read_text(encoding="utf-8")
+    assert "data-prompts-open disabled" in html
+    assert "data-session-prompts" in html
+    assert "data-prompts-group" in html and 'role="tablist"' in html
+    assert "data-normative-prompt" not in html
+    assert "/api/v1/session/prompts" in editor
+    assert "normative_prompt_override" not in form
+    assert "localStorage" not in editor and "sessionStorage" not in editor
 
 
 def test_normative_upload_accepts_pdf_doc_and_docx() -> None:

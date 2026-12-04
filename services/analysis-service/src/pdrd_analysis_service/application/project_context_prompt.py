@@ -4,6 +4,7 @@
 
 import json
 
+from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.domain.project_context import (
     ProjectContextPage,
 )
@@ -24,34 +25,7 @@ def build_project_context_classification_prompt(
         for page in pages
     ]
 
-    return f"""
-Проверь страницы, которые пользователь указал как диапазон
-ПОЯСНИТЕЛЬНОЙ ЗАПИСКИ проектной/рабочей документации.
-
-Данные:
-{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
-
-Для каждой страницы выбери ровно один kind:
-
-- explanatory_note:
-  связный текст ПЗ, общие положения, описание проектных решений,
-  технические требования, описание оборудования/систем,
-  текстовые разделы с допустимыми небольшими таблицами;
-
-- drawing:
-  основное содержание страницы — схема, план, чертёж,
-  графическое расположение элементов;
-
-- specification:
-  основное содержание — спецификация оборудования, изделий,
-  материалов, кабельный журнал или большая табличная ведомость;
-
-- other:
-  титульный лист, пустая страница или материал,
-  который нельзя уверенно считать ПЗ.
-
-Классифицируй только по переданному тексту.
-Не ищи ошибки проекта.
-Не придумывай отсутствующий текст.
-Верни только JSON.
-""".strip()
+    return instruction(
+        "project_context.validate",
+        pages_data=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+    ).strip()

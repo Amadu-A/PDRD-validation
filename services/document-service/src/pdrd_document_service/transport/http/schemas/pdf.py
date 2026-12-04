@@ -57,6 +57,8 @@ class PdfPageResponse(BaseModel):
     page_type: PdfPageType
 
     text: str
+    alternative_text: str = ""
+    conversion_metadata: dict[str, Any] | None = None
 
     width_points: float
     height_points: float
@@ -67,6 +69,7 @@ class PdfPageResponse(BaseModel):
         default_factory=list,
     )
     equipment_specification: dict[str, Any] | None = None
+    graphic_lines: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ProjectContextTextPageResponse(

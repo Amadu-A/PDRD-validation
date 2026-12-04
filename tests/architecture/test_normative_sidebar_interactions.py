@@ -121,46 +121,9 @@ def test_user_package_tree_is_horizontally_bounded() -> None:
     )
 
 
-def test_prompt_title_opens_large_synchronized_editor() -> None:
-    """Working prompt имеет modal editor без отдельного состояния текста."""
-    html = INDEX_HTML.read_text(
-        encoding="utf-8",
-    )
-
-    controller = PROMPT_JS.read_text(
-        encoding="utf-8",
-    )
-
-    required_html = (
-        "data-normative-prompt-open",
-        "data-normative-prompt-dialog",
-        "data-normative-prompt-dialog-textarea",
-        "data-normative-prompt-dialog-save",
-        "data-normative-prompt-dialog-restore",
-        "data-normative-prompt-dialog-close",
-        "data-normative-prompt-dialog-status",
-    )
-
-    missing_html = [marker for marker in required_html if marker not in html]
-
-    assert not missing_html, "\n".join(
-        missing_html,
-    )
-
-    required_controller = (
-        "syncPromptValues",
-        "dialogTextarea",
-        "dialog.showModal",
-        "dialog.close",
-        "updateWorkingPrompt",
-    )
-
-    missing_controller = [
-        marker for marker in required_controller if marker not in controller
-    ]
-
-    assert not missing_controller, "\n".join(
-        missing_controller,
-    )
-
-    assert ".innerHTML" not in controller
+def test_sidebar_keeps_one_prompt_editor_in_header() -> None:
+    """Отдельный редактор боковой панели заменён единым окном."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert "data-normative-prompt-dialog" not in html
+    assert html.count("data-session-prompts") == 1
+    assert html.index("data-prompts-open") < html.index("data-normative-sidebar")

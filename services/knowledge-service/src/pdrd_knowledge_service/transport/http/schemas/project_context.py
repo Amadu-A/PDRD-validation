@@ -144,6 +144,7 @@ class ResolveProjectContextCacheRequest(BaseModel):
     context_id: UUID
 
     enabled: bool = False
+    prompt_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     pages: list[ProjectContextTextPagePayload] = Field(
         default_factory=list,
@@ -182,6 +183,7 @@ class CreateProjectContextRequest(BaseModel):
     context_id: UUID
 
     enabled: bool = False
+    prompt_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     cache_key: str | None = None
 

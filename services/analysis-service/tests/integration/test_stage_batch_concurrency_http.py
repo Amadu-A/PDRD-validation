@@ -4,6 +4,7 @@
 
 import asyncio
 import base64
+from dataclasses import asdict, replace
 from typing import Any
 from uuid import (
     UUID,
@@ -11,6 +12,7 @@ from uuid import (
 )
 
 import httpx
+from pdrd_analysis_service.application.limited_vision import LimitedVisionModel
 from pdrd_analysis_service.application.use_cases import (
     BuildNormativeQueries,
     CheckPageAgainstNorms,
@@ -36,6 +38,130 @@ from pdrd_analysis_service.domain.analysis import (
 from pdrd_analysis_service.main import (
     create_app,
 )
+
+
+async def test_independent_atomic_check_keeps_all_31_pages_without_model_findings():
+    """Настоящий HTTP Check Norms сохраняет страницы и N-происхождение при нулевом ответе модели."""
+    from datetime import UTC, datetime
+
+    from pdrd_analysis_service.application.independent_normative import (
+        IndependentNormativeReview,
+    )
+    from pdrd_analysis_service.infrastructure.normative_requirements import (
+        HttpNormativeRequirementsReader,
+    )
+
+    from ..unit.test_analysis_use_cases import FakeVisionModel, page_facts
+    from ..unit.test_independent_normative import (
+        DOC,
+        GENERATION,
+        SECTION,
+        page,
+        requirement,
+    )
+    from ..unit.test_normative_transport_budget import RecordingProtocolWriter
+
+    row = requirement()
+    row["normative_status"]["assessed_on"] = datetime.now(UTC).date().isoformat()
+    row["status_evidence"][0].update(
+        valid_from="2000-01-01", valid_until="2999-12-31", confirmed_on="2000-01-01"
+    )
+    calls = []
+
+    def knowledge(request):
+        """Сетевой адаптер читает настоящий контракт полного поколения."""
+        calls.append(request.url.path)
+        if request.url.path.endswith("/documents"):
+            return httpx.Response(
+                200, json=[{"document_id": DOC, "section_id": SECTION}]
+            )
+        return httpx.Response(
+            200,
+            json={
+                "document_id": DOC,
+                "generation_id": GENERATION,
+                "state": "ready",
+                "source_sha256": "a" * 64,
+                "extractor_version": "normative-native-v1",
+                "status_evidence": row["status_evidence"],
+                "count": 1,
+                "offset": 0,
+                "next_offset": None,
+                "requirements": [row],
+            },
+        )
+
+    model = FakeVisionModel(
+        [{"summary": "Проверено", "violations": []} for _ in range(31)]
+    )
+    app = _build_app(
+        model=model, progress_probe=RecordingProgressProbe(), concurrency=3
+    )
+    app.state.container = replace(
+        app.state.container,
+        independent_normative_review=IndependentNormativeReview(
+            HttpNormativeRequirementsReader(
+                "http://knowledge.test", transport=httpx.MockTransport(knowledge)
+            )
+        ),
+        normative_protocol_writer=RecordingProtocolWriter(),
+    )
+    initial = page()
+    facts = initial.facts
+    items = [
+        {
+            "page_number": number,
+            "extracted_text": initial.text if number == 13 else f"Лист {number}",
+            "page_facts": asdict(
+                replace(page_facts(), document_facts=facts if number == 13 else ())
+            ),
+            "normative_sources": [],
+            "image_base64": _image(),
+        }
+        for number in range(1, 32)
+    ]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://analysis.test"
+    ) as client:
+        response = await client.post(
+            "/internal/v1/stages/check-norms",
+            json={
+                "document_id": str(uuid4()),
+                "normative_corpus": {"section_id": SECTION, "document_ids": [DOC]},
+                "items": items,
+            },
+        )
+        assert response.status_code == 200, response.text
+        drafts = response.json()["items"][12]["result"]["findings"]
+        final = await client.post(
+            "/internal/v1/findings/finalize",
+            json={"findings": drafts, "experience_by_finding": {}},
+        )
+        assert final.status_code == 200, final.text
+        assert (
+            final.json()["findings"][0]["basis_sources"][0]["atomic_requirement"][
+                "requirement_id"
+            ]
+            == row["requirement_id"]
+        )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert [item["page_number"] for item in data["items"]] == list(range(1, 32))
+    assert model.call_count == 31
+    findings = data["items"][12]["result"]["findings"]
+    assert len(findings) == 1
+    assert (
+        findings[0]["basis_sources"][0]["atomic_requirement"]["requirement_id"]
+        == row["requirement_id"]
+    )
+    assert all(
+        not item["result"]["findings"]
+        for index, item in enumerate(data["items"])
+        if index != 12
+    )
+    assert (
+        len(calls) == 2
+    )  # Один корпус на документ, а не по одному запросу на каждый лист.
 
 
 class ConcurrentPageVisionModel:
@@ -381,9 +507,8 @@ async def test_cancellation_stops_new_items_but_allows_inflight_calls_to_finish(
             ),
         )
 
-    assert response.status_code == 409
-
-    assert response.json()["detail"]["code"] == "analysis_cancelled"
+    assert response.status_code == 200
+    assert response.json() == {"items": [], "cancelled": True}
 
     assert sorted(
         model.page_calls,
@@ -444,3 +569,121 @@ async def test_over_limit_stage_is_rejected_before_any_vlm_call() -> None:
         )
     assert response.status_code == 413
     assert model.page_calls == []
+
+
+async def test_cad_page_header_uses_durable_cancellation_before_provider() -> None:
+    """Page API CAD использует идентичность задания и штатную отмену, как PDF stage."""
+    provider = ConcurrentPageVisionModel()
+    probe = RecordingProgressProbe(cancel_on_call=1)
+    app = _build_app(
+        model=LimitedVisionModel(provider, 1), progress_probe=probe, concurrency=1
+    )
+    document_id = uuid4()
+    item = _request_payload(document_id=document_id, pages=1)["items"][0]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/internal/v1/pages/understand",
+            json=item,
+            headers={"X-PDRD-Analysis-Document-ID": str(document_id)},
+        )
+    assert response.status_code == 200 and response.json()["cancelled"] is True
+    assert provider.page_calls == []
+    assert probe.calls[0][:2] == (document_id, "understanding_sheet")
+
+
+async def test_t_first_cancellation_reports_its_own_stage() -> None:
+    """Отмена проверки ТЗ не помечается Understanding и не начинает GPU-вызов."""
+    model = ConcurrentPageVisionModel()
+    probe = RecordingProgressProbe(cancel_on_call=1)
+    app = _build_app(model=model, progress_probe=probe, concurrency=1)
+    document_id = uuid4()
+    payload = {
+        "document_id": str(document_id),
+        "technical_assignment_id": str(uuid4()),
+        "analysis_document_id": str(uuid4()),
+        "section_id": str(uuid4()),
+        "source_file": "assignment.pdf",
+        "source_sha256": "a" * 64,
+        "requirements": [
+            {
+                "point_id": "point-1",
+                "requirement_id": "R1",
+                "requirement_index": 1,
+                "page": 1,
+                "requirement_strength": "explicit",
+                "source_text": "Требование",
+                "text": "Требование",
+            }
+        ],
+        "items": [
+            {
+                "page_number": 1,
+                "extracted_text": "Лист",
+                "image_base64": _image(),
+                "page_facts": {
+                    "discipline": "ВК",
+                    "page_type": "drawing",
+                    "summary": "Лист",
+                    "objects": [],
+                    "connections": [],
+                    "labels": [],
+                    "normative_queries": [],
+                },
+            }
+        ],
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/internal/v1/stages/check-technical-assignment", json=payload
+        )
+    assert response.status_code == 200 and response.json() == {
+        "items": [],
+        "cancelled": True,
+    }
+    assert probe.calls[0][:2] == (document_id, "checking_technical_assignment")
+    assert model.page_calls == []
+
+
+async def test_cancellation_does_not_hide_parallel_provider_failure() -> None:
+    """Настоящая ошибка другого уже работающего элемента сохраняется при одновременной отмене."""
+    import pytest
+    from fastapi import HTTPException
+    from pdrd_analysis_service.application.vision_execution import (
+        AnalysisCancelledError,
+    )
+    from pdrd_analysis_service.transport.http.stage_batch_routes import _run_stage_items
+
+    app = _build_app(
+        model=ConcurrentPageVisionModel(), progress_probe=None, concurrency=2
+    )
+    ready = asyncio.Event()
+    started = 0
+
+    async def process(item):
+        """Запускает оба элемента до передачи штатной отмены и настоящего отказа провайдера."""
+        nonlocal started
+        started += 1
+        if started == 2:
+            ready.set()
+        await ready.wait()
+        if item == 1:
+            raise AnalysisCancelledError("Отмена")
+        await asyncio.sleep(0)
+        raise HTTPException(503, detail="Провайдер недоступен")
+
+    with pytest.raises(HTTPException) as caught:
+        await asyncio.wait_for(
+            _run_stage_items(
+                container=app.state.container,
+                document_id=uuid4(),
+                stage="checking_requirements",
+                items=[1, 2],
+                process=process,
+            ),
+            1,
+        )
+    assert caught.value.status_code == 503 and started == 2

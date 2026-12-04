@@ -10,6 +10,7 @@ import { RESIZE_DIRECTIONS, resizedBox, sameBox } from "./resize-geometry.js";
 const LABELS = {
   n: "верх", e: "право", s: "низ", w: "лево",
   ne: "верх справа", se: "низ справа", sw: "низ слева", nw: "верх слева",
+  move: "перемещение без изменения размера",
 };
 
 /** Возвращает очистку подписок и отмену незавершённого жеста. */
@@ -19,6 +20,7 @@ export function attachBoxResize({
   onStart = () => {},
   rollback = preview,
   scrollContent = false,
+  movable = false,
 }) {
   const cleanups = [];
   const handles = [];
@@ -57,7 +59,7 @@ export function attachBoxResize({
     }
   }
 
-  for (const direction of RESIZE_DIRECTIONS) {
+  for (const direction of [...RESIZE_DIRECTIONS, ...(movable ? ["move"] : [])]) {
     const handle = document.createElement("button");
     handle.type = "button";
     handle.className = `review-resize__handle review-resize__handle--${direction}`;
@@ -65,6 +67,10 @@ export function attachBoxResize({
     handle.tabIndex = 0;
     handle.setAttribute("aria-label", `${label}: ${LABELS[direction]}. Стрелки — изменить размер, Esc — отменить.`);
     handle.title = `${label}: потяните границу`;
+    if (direction === "move") {
+      handle.textContent = "⠿";
+      handle.title = `${label}: перетащите карточку`;
+    }
     node.append(handle);
     handles.push(handle);
 
@@ -97,8 +103,11 @@ export function attachBoxResize({
       move(event);
       finish();
     });
-    listen(handle, "pointercancel", () => finish(true));
-    listen(handle, "lostpointercapture", () => finish(true));
+    const cancelPointer = (event) => {
+      if (drag?.pointerId === event.pointerId) finish(true);
+    };
+    listen(handle, "pointercancel", cancelPointer);
+    listen(handle, "lostpointercapture", cancelPointer);
     listen(handle, "keydown", (event) => {
       const delta = {
         ArrowLeft: { x: -5, y: 0 }, ArrowRight: { x: 5, y: 0 },
@@ -120,6 +129,12 @@ export function attachBoxResize({
       finish(true);
     }
   });
+
+  // После изменения масштаба/размера снимок bounds уже неверен. Потеря окна
+  // не должна оставлять незавершённый жест, блокирующий следующие изменения.
+  if (globalThis.window?.addEventListener && globalThis.window?.removeEventListener) {
+    for (const event of ["resize", "blur"]) listen(window, event, () => finish(true));
+  }
 
   return {
     cancel: () => finish(true),

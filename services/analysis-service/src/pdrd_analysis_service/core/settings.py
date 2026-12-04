@@ -69,7 +69,7 @@ class VllmSettings(BaseModel):
     )
 
     max_attempts: int = Field(
-        default=2,
+        default=3,
         ge=1,
         le=5,
     )
@@ -81,7 +81,7 @@ class VllmSettings(BaseModel):
     )
 
     max_retry_num_predict: int = Field(
-        default=14000,
+        default=16000,
         ge=1,
         le=32000,
     )
@@ -113,9 +113,10 @@ class PipelineSettings(BaseModel):
     """Настройки VLM pipeline."""
 
     max_facts_per_page: int = Field(default=12, ge=1, le=40)
+    max_graphical_crops: int = Field(default=2, ge=0, le=4)
 
     page_facts_num_predict: int = Field(
-        default=3200,
+        default=4000,
         ge=1,
         le=10000,
     )
@@ -151,7 +152,7 @@ class PipelineSettings(BaseModel):
     )
 
     final_num_predict: int = Field(
-        default=1800,
+        default=6000,
         ge=1,
         le=10000,
     )
@@ -215,6 +216,9 @@ class PipelineSettings(BaseModel):
         ge=1,
         le=32,
     )
+    vlm_inflight_token_budget: int = Field(default=100000, ge=0, le=131072)
+    vlm_stage_transient_retries: int = Field(default=2, ge=0, le=3)
+    vlm_stage_retry_delay_seconds: float = Field(default=5.0, ge=0, le=30)
 
 
 class ProjectContextSettings(BaseModel):
@@ -271,6 +275,16 @@ class DocumentContextSettings(BaseModel):
     validation_num_predict: int = Field(default=1800, ge=100, le=10000)
 
 
+class NormativePlanSettings(BaseModel):
+    """Отключаемый дополнительный маршрут; приоритеты не ограничивают нормативный scope."""
+
+    enabled: bool = False
+    knowledge_base_url: str = "http://pdrd-knowledge-service:8401"
+    catalog_timeout_seconds: float = Field(default=30.0, ge=1, le=120)
+    max_additional_queries: int = Field(default=4, ge=1, le=8)
+    priority_documents_by_section: dict[str, list[str]] = Field(default_factory=dict)
+
+
 class Settings(BaseSettings):
     """Настройки рабочего процесса Analysis Service."""
 
@@ -286,6 +300,7 @@ class Settings(BaseSettings):
     )
 
     service_name: str = "PDRD Analysis Service"
+    prompt_gateway_url: str = "http://api-gateway:8000"
 
     service_version: str = "0.1.0"
 
@@ -312,6 +327,7 @@ class Settings(BaseSettings):
     pipeline: PipelineSettings = Field(
         default_factory=PipelineSettings,
     )
+    normative_plan: NormativePlanSettings = Field(default_factory=NormativePlanSettings)
 
     project_context: ProjectContextSettings = Field(
         default_factory=ProjectContextSettings,

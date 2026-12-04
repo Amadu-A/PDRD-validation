@@ -43,7 +43,6 @@ def test_sidebar_blocks_have_requested_order() -> None:
         "data-specification-placeholder",
         "data-normative-documents-block",
         "data-user-packages-block",
-        "data-normative-prompt-block",
     )
 
     positions = [
