@@ -8,8 +8,13 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    model_validator,
 )
 
+from pdrd_analysis_service.transport.http.context_pool import restore_context_pool
+from pdrd_analysis_service.transport.http.normative_corpus_schemas import (
+    NormativeCorpusScope,
+)
 from pdrd_analysis_service.transport.http.schemas import (
     CheckNormsRequest,
     CheckNormsResponse,
@@ -59,6 +64,7 @@ class UnderstandPagesStageResponse(
     """Ordered результаты page-understanding stage."""
 
     items: list[UnderstandPagesStageItemResponse]
+    cancelled: bool = False
 
 
 class TechnicalAssignmentStagePageRequest(
@@ -136,6 +142,7 @@ class CheckTechnicalAssignmentStageResponse(
     """Ordered результаты T-first stage."""
 
     items: list[CheckTechnicalAssignmentStageItemResponse]
+    cancelled: bool = False
 
 
 class CheckNormsStageRequest(
@@ -152,6 +159,13 @@ class CheckNormsStageRequest(
     items: list[CheckNormsRequest] = Field(
         min_length=1,
     )
+    normative_corpus: NormativeCorpusScope | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def restore_context(cls, value):
+        """Возвращает исходные строки до строгой валидации страниц и источников."""
+        return restore_context_pool(value)
 
 
 class CheckNormsStageItemResponse(
@@ -172,6 +186,8 @@ class CheckNormsStageResponse(
     """Ordered результаты normative-check stage."""
 
     items: list[CheckNormsStageItemResponse]
+    cancelled: bool = False
+    results_reference: dict | None = None
 
 
 class FinalizeStageItemRequest(
@@ -200,6 +216,7 @@ class FinalizeStageRequest(
     )
 
     document_id: UUID
+    normative_corpus: NormativeCorpusScope | None = None
 
     items: list[FinalizeStageItemRequest] = Field(
         min_length=1,
@@ -224,3 +241,5 @@ class FinalizeStageResponse(
     """Ordered результаты finalization stage."""
 
     items: list[FinalizeStageItemResponse]
+    cancelled: bool = False
+    results_reference: dict | None = None

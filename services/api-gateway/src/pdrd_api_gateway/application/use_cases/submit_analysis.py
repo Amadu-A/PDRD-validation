@@ -2,8 +2,9 @@
 
 """Use case приёма пользовательских файлов для анализа."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
+from secrets import token_hex
 from uuid import UUID
 
 from pdrd_api_gateway.application.ports.artifacts import (
@@ -87,6 +88,7 @@ class SubmitAnalysis:
         technical_assignment_analysis_document_id: UUID | None = None,
         owner_user_id: UUID | None = None,
         guest_access: bool = False,
+        prompt_snapshot: str | None = None,
     ) -> AnalysisJob:
         """Принимает документы и создаёт надёжное задание."""
         self._validate_file_content(
@@ -135,6 +137,9 @@ class SubmitAnalysis:
                     )
                 )
 
+            if prompt_snapshot is not None:
+                normative_prompt_override_enabled = True
+                normative_prompt_override = ""
             normative_snapshot = await resolver.execute(
                 section_id=normative_section_id,
                 **(
@@ -167,6 +172,11 @@ class SubmitAnalysis:
                 content=pdf_content,
                 file_name=submission.pdf_file_name or "document.pdf",
                 pages=submission.pages,
+            )
+
+        if prompt_snapshot is not None:
+            submission = replace(
+                submission, prompt_snapshot=prompt_snapshot, prompt_token=token_hex(32)
             )
 
         if technical_assignment_content is not None:

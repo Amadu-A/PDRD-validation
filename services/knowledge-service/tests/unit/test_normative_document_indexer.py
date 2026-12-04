@@ -5,6 +5,7 @@
 from collections.abc import Callable
 from dataclasses import (
     dataclass,
+    replace,
 )
 from datetime import (
     UTC,
@@ -23,6 +24,7 @@ from pdrd_knowledge_service.application.use_cases.index_normative_document impor
     NormativeIndexingExecutionError,
 )
 from pdrd_knowledge_service.domain.normative_catalog import (
+    CatalogArea,
     IndexingStatus,
     NormativeDocument,
 )
@@ -51,6 +53,54 @@ READY_TIME = BASE_TIME + timedelta(
     seconds=2,
 )
 
+
+@pytest.mark.parametrize("scenario", ["normal", "user_package", "already_ready"])
+async def test_atomic_queue_follows_successful_new_normative_index_only(scenario):
+    """READY повтор восстанавливает atomic intent без повторной векторизации; личный пакет изолирован."""
+    source = make_document(
+        status=IndexingStatus.READY
+        if scenario == "already_ready"
+        else IndexingStatus.QUEUED
+    )
+    if scenario == "user_package":
+        source = replace(
+            source, area=CatalogArea.USER_PACKAGE, owner_user_id=UUID(int=7)
+        )
+    state, vectors, calls = FakeState(source), FakeVectorStore(), []
+
+    class Queue:
+        """Проверяет транзакционную передачу нового READY и восстановление прежнего READY."""
+
+        async def stage(self, uow, document):
+            """Намерение входит в транзакцию маркировки READY."""
+            assert document.index_status is IndexingStatus.READY
+            calls.append(document.document_id)
+
+        async def queue(self, *, document_id):
+            """Имитирует отказ публикации без разрушения уже готовых векторов."""
+            assert state.document.index_status is IndexingStatus.READY
+            assert scenario == "already_ready" and not vectors.records
+            calls.append(document_id)
+
+    times = iter((INDEXING_TIME, READY_TIME))
+    use_case = replace(
+        build_use_case(
+            state=state,
+            storage=FakeStorage(),
+            extractor=FakePdfExtractor(),
+            embedding_provider=FakeEmbeddingProvider(),
+            vector_store=vectors,
+            clock=lambda: next(times),
+        ),
+        atomic_requirements=Queue(),
+    )
+    await use_case.execute(document_id=DOCUMENT_ID)
+    assert state.document.index_status is IndexingStatus.READY
+    if scenario != "already_ready":
+        assert len(vectors.records) == 2 and len(vectors.delete_calls) == 1
+    assert calls == ([DOCUMENT_ID] if scenario in {"normal", "already_ready"} else [])
+
+
 SECTION_ID = UUID(
     "11111111-1111-1111-1111-111111111111",
 )
@@ -71,6 +121,10 @@ class FakeState:
 
 class FakeDocumentRepository:
     """Имитирует репозиторий документов."""
+
+    async def get_for_update(self, document_id):
+        """В последовательном тесте блокировка не отличается от чтения."""
+        return await self.get(document_id)
 
     def __init__(
         self,

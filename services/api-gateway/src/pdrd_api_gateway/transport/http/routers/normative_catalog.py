@@ -315,7 +315,12 @@ async def update_normative_section(
     http_request: Request,
     container: ContainerDependency,
 ) -> NormativeSectionResponse:
-    """Переименовывает раздел или сохраняет системный промпт."""
+    """Переименовывает раздел. Исторический текст остаётся в записи каталога."""
+    if (
+        "system_prompt" in request.model_fields_set
+        and getattr(http_request.app.state, "session_prompts", None) is not None
+    ):
+        raise HTTPException(422, "Промпты редактируются только для текущей сессии.")
     facade = _require_facade(
         container,
     )

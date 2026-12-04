@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
 
 @dataclass(slots=True)
@@ -12,6 +13,8 @@ class EquipmentVisionBudget:
 
     remaining: int = 2
     metrics: list[dict[str, Any]] = field(default_factory=list)
+    job_id: UUID | None = None
+    isolated_prompts: bool = False
 
     def claim(self) -> bool:
         """Разрешает один вызов, если бюджет ещё не исчерпан."""

@@ -52,6 +52,9 @@ class GenerationMetrics:
 
     content_length: int
     thinking_length: int
+    slot_wait_ms: float = field(default=0.0, kw_only=True)
+    requirement_plan: dict | None = field(default=None, kw_only=True)
+    candidate_outcomes: tuple[dict, ...] = field(default=(), kw_only=True)
 
     def as_dict(
         self,
@@ -70,6 +73,17 @@ class GenerationMetrics:
             "eval_count": self.eval_count,
             "content_length": self.content_length,
             "thinking_length": self.thinking_length,
+            "slot_wait_ms": self.slot_wait_ms,
+            **(
+                {"candidate_outcomes": list(self.candidate_outcomes)}
+                if self.candidate_outcomes
+                else {}
+            ),
+            **(
+                {"requirement_plan": self.requirement_plan}
+                if self.requirement_plan is not None
+                else {}
+            ),
         }
 
 
@@ -116,6 +130,9 @@ class PageFacts:
     document_facts: tuple[DocumentFact, ...] = ()
     equipment_identities: tuple[dict[str, Any], ...] = ()
     equipment_specification: dict[str, Any] | None = None
+    visual_specification_rows: tuple[dict[str, Any], ...] = ()
+    visual_specification_notes: tuple[dict[str, Any], ...] = ()
+    graphical_targets: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +271,7 @@ class NormativeSource:
     section_id: str | None = None
     category_id: str | None = None
     source_sha256: str | None = None
+    atomic_requirement: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)

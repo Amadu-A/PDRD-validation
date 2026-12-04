@@ -28,6 +28,7 @@ class TargetedVisionInspector:
     analysis_base_url: str
     max_pages: int = 2
     timeout_seconds: float = 60.0
+    prompt_internal_key: str = ""
 
     async def inspect(
         self,
@@ -77,6 +78,16 @@ class TargetedVisionInspector:
                 response = await self.client.post(
                     self.analysis_base_url.rstrip("/")
                     + "/internal/v1/stages/equipment-document-vision",
+                    **(
+                        {
+                            "headers": {
+                                "X-PDRD-Equipment-Job": str(budget.job_id),
+                                "X-PDRD-Equipment-Prompt-Key": self.prompt_internal_key,
+                            }
+                        }
+                        if budget.job_id is not None and self.prompt_internal_key
+                        else {}
+                    ),
                     json={
                         "manufacturer": identity.manufacturer,
                         "model": identity.model,
@@ -113,16 +124,27 @@ class TargetedVisionInspector:
                 and isinstance(facts, list)
                 and all(isinstance(fact, dict) for fact in facts)
             ):
-                return replace(
+                inspection = replace(
                     inspection,
                     applicable=True,
                     requires_vision=False,
                     reason="",
                     reason_code="",
+                    manufacturer=str(
+                        payload.get("manufacturer")
+                        or inspection.manufacturer
+                        or identity.manufacturer
+                    ),
+                    manufacturer_evidence=str(
+                        payload.get("manufacturer_evidence")
+                        or inspection.manufacturer_evidence
+                    ),
                     vision_facts=tuple(
                         {**fact, "page": page}
                         for fact in facts[:8]
                         if isinstance(fact, dict)
                     ),
                 )
+                if inspection.vision_facts:
+                    return inspection
         return inspection

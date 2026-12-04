@@ -6,8 +6,12 @@ from collections import defaultdict
 from dataclasses import asdict, replace
 from typing import Any
 
+from pdrd_analysis_service.application.engineering_program import (
+    equipment_proof_comment,
+)
 from pdrd_analysis_service.application.equipment_report import (
     model_report,
+    position_report,
     report_statistics,
 )
 from pdrd_analysis_service.domain.equipment import (
@@ -17,6 +21,8 @@ from pdrd_analysis_service.domain.equipment import (
     build_inventory,
     compare_equipment,
     equipment_key,
+    equipment_property_checks,
+    equipment_value_key,
     inventory_payload,
 )
 from pdrd_analysis_service.domain.equipment_specification import specification_report
@@ -98,7 +104,13 @@ def compare_equipment_stage(
         key = equipment_key(
             *(
                 str(identity.get(field) or "")
-                for field in ("manufacturer", "model", "variant", "article")
+                for field in (
+                    "manufacturer",
+                    "model",
+                    "variant",
+                    "article",
+                    "reference",
+                )
             )
         )
         by_key[key] = raw
@@ -133,6 +145,13 @@ def compare_equipment_stage(
         verified_brand = result.get("resolved_manufacturer") or (
             result.get("document") or {}
         ).get("manufacturer")
+        reference = item.item_type != "serial_equipment"
+        if (
+            reference
+            and (result.get("document") or {}).get("applicability")
+            == "technical_reference"
+        ):
+            item = replace(item, status="resolved")
         if item.status != "resolved" and not (
             not item.manufacturer
             and item.manufacturer_status == "unknown"
@@ -164,6 +183,60 @@ def compare_equipment_stage(
                 f"Документация для {item.manufacturer} {item.model} не подтверждена."
             )
             continue
+        if any(
+            document.get(field)
+            and equipment_key(
+                str(document.get("manufacturer") or item.manufacturer),
+                str(document.get("model") or item.model),
+                str(document.get("variant") or ""),
+            )[index]
+            != equipment_key(item.manufacturer, item.model, item.variant)[index]
+            for index, field in enumerate(("manufacturer", "model", "variant"))
+        ) or (
+            item.search_reference
+            and equipment_key(
+                "", "", "", reference=str(document.get("reference") or "")
+            )[2]
+            != equipment_key("", "", "", reference=item.search_reference)[2]
+        ):
+            diagnostics.append(
+                {
+                    "manufacturer": item.manufacturer,
+                    "model": item.model,
+                    "variant": item.variant,
+                    "status": "not_comparable",
+                    "reason": "Паспорт относится к другой модели или исполнению.",
+                }
+            )
+            warnings.append(
+                f"Для {item.manufacturer} {item.model} не подтверждена точная модификация документа."
+            )
+            continue
+        trusted_document = (
+            document.get("trust_status") == "trusted"
+            and len(str(document.get("sha256") or "")) == 64
+            and str(document.get("final_url") or "").startswith(("https://", "http://"))
+        )
+        if not trusted_document:
+            warnings.append(
+                f"Источник {item.manufacturer} {item.model} требует проверки достоверности."
+            )
+        allowed_document = document.get("trust_status") == "trusted" or (
+            search.get("allow_unverified") is True
+            and document.get("trust_status") == "unverified_user_override"
+            and len(str(document.get("sha256") or "")) == 64
+            and str(document.get("final_url") or "").startswith(("https://", "http://"))
+        )
+        if not allowed_document:
+            row.update(
+                status="incomplete",
+                reason_code="source_unverified",
+                reason="Источник не разрешён для этого задания; характеристики не использованы.",
+            )
+            continue
+        complete_provenance = len(str(document.get("sha256") or "")) == 64 and str(
+            document.get("final_url") or ""
+        ).startswith(("https://", "http://"))
         if document.get("revision_ambiguous"):
             warnings.append(
                 f"Для {item.manufacturer} {item.model} сохранено несколько ревизий: "
@@ -184,7 +257,7 @@ def compare_equipment_stage(
                 snippet=str(fact.get("snippet") or ""),
                 confidence=(
                     0.0
-                    if document.get("revision_ambiguous")
+                    if document.get("revision_ambiguous") or not complete_provenance
                     else float(fact.get("confidence") or 0)
                 ),
                 applicability=str(fact.get("applicability") or ""),
@@ -192,6 +265,13 @@ def compare_equipment_stage(
                 condition=str(fact.get("condition") or ""),
                 configuration=str(fact.get("configuration") or ""),
                 value_type=str(fact.get("value_type") or "number"),
+                manufacturer=str(fact.get("manufacturer") or ""),
+                model=str(fact.get("model") or ""),
+                article=str(fact.get("article") or ""),
+                document_revision=str(document.get("revision") or ""),
+                table_title=str(fact.get("table_title") or ""),
+                row_label=str(fact.get("row_label") or ""),
+                column_label=str(fact.get("column_label") or ""),
             )
             for fact in raw_facts
             if isinstance(fact, dict)
@@ -204,9 +284,22 @@ def compare_equipment_stage(
                 f"Для {item.manufacturer} {item.model} нужны подтверждённые EQ Facts."
             )
             continue
+        if reference:
+            # Нормативная/типовая характеристика не становится паспортом поставки.
+            facts = [
+                replace(
+                    fact,
+                    confidence=min(fact.confidence, 0.6),
+                    applicability="technical_reference",
+                )
+                for fact in facts
+            ]
         model_comparisons = compare_equipment(item, facts)
         row.update(
             model_report(item, result, [asdict(part) for part in model_comparisons])
+        )
+        row["property_checks"] = equipment_property_checks(
+            item, facts, model_comparisons
         )
         if not model_comparisons and any(part.parameters for part in item.occurrences):
             diagnostics.append(
@@ -223,8 +316,42 @@ def compare_equipment_stage(
             )
         for comparison in model_comparisons:
             comparisons.append(asdict(comparison))
+            if comparison.applicability_status != "applicable":
+                # Сохраняем исходные сравнения без размножения пользовательских претензий.
+                key = (
+                    item.key,
+                    comparison.object_ref or comparison.page,
+                    comparison.property_name,
+                    comparison.source_id,
+                    comparison.mode,
+                    comparison.condition,
+                    comparison.configuration,
+                )
+                diagnostic = next(
+                    (part for part in diagnostics if part.get("identity") == key), None
+                )
+                if diagnostic is None:
+                    diagnostic = {
+                        "identity": key,
+                        "status": "not_comparable",
+                        "reason_code": comparison.reason_code,
+                        "reason": comparison.explanation,
+                        "comparisons": [],
+                    }
+                    diagnostics.append(diagnostic)
+                diagnostic["comparisons"].append(asdict(comparison))
+                continue
             if comparison.status not in {"mismatch_candidate", "needs_review"}:
                 continue
+            if not trusted_document:
+                comparison = replace(
+                    comparison,
+                    status="needs_review",
+                    explanation=(
+                        "Сравнение выполнено по разрешённому в этом задании источнику; "
+                        "достоверность документа требует проверки инженером."
+                    ),
+                )
             confirmed = comparison.status == "mismatch_candidate"
             basis = {
                 "source_id": comparison.source_id,
@@ -241,12 +368,6 @@ def compare_equipment_stage(
                 "source_url": str(document.get("final_url") or ""),
                 "trust_status": str(document.get("trust_status") or ""),
             }
-            project_text = (
-                f"{comparison.project_value} {comparison.project_unit}".strip()
-            )
-            maker_text = (
-                f"{comparison.manufacturer_value} {comparison.manufacturer_unit}"
-            ).strip()
             candidates[comparison.page].append(
                 {
                     "finding_id": comparison.candidate_id,
@@ -255,12 +376,7 @@ def compare_equipment_stage(
                     "category": "equipment",
                     "severity": "warning",
                     "status": "confirmed" if confirmed else "needs_review",
-                    "comment": (
-                        f"{item.manufacturer} {item.model}: "
-                        f"{comparison.property_name} в проекте {project_text}; "
-                        f"документация производителя указывает {maker_text}. "
-                        f"{comparison.explanation}"
-                    ),
+                    "comment": equipment_proof_comment(item, comparison),
                     "evidence": comparison.project_evidence,
                     "recommendation_draft": (
                         "Проверить выбранное исполнение и привести проектное "
@@ -278,7 +394,14 @@ def compare_equipment_stage(
                     "user_package_source_ids": [],
                     "user_package_basis_sources": [],
                     "visual_regions": list(comparison.visual_regions),
-                    "origin_assertions": [],
+                    "origin_assertions": [
+                        {
+                            "origin": "equipment_program_check",
+                            "item": asdict(item),
+                            "facts": [asdict(fact) for fact in facts],
+                            "candidate_id": comparison.candidate_id,
+                        }
+                    ],
                     "object_ref": comparison.object_ref,
                     "evidence_locations": [],
                     "document_context_source_ids": [],
@@ -298,10 +421,18 @@ def compare_equipment_stage(
                         "manufacturer_value": comparison.manufacturer_value,
                         "manufacturer_unit": comparison.manufacturer_unit,
                         "comparison_status": comparison.status,
+                        "project_code": comparison.project_code,
+                        "under": comparison.under,
+                        "mode": comparison.mode,
+                        "condition": comparison.condition,
+                        "configuration": comparison.configuration,
+                        "applicability_status": comparison.applicability_status,
                     },
                 }
             )
 
+    # Сохраняем исходные сравнения без размножения пользовательских претензий.
+    candidates = _consolidate_candidates(candidates)
     metrics = {
         key: sum(
             float(result.get("metrics", {}).get(key) or 0) for result in by_key.values()
@@ -327,6 +458,7 @@ def compare_equipment_stage(
         "policy": search.get("policy") or {},
         "metrics": metrics,
         "inventory": inventory_payload(inventory),
+        "positions": position_report(models, specification_report(pages)),
         "comparisons": comparisons,
         "candidates_by_page": {str(page): rows for page, rows in candidates.items()},
         "warnings": warnings,
@@ -337,3 +469,77 @@ def compare_equipment_stage(
             else "completed"
         ),
     }
+
+
+def _consolidate_candidates(candidates: dict[int, list[dict]]) -> dict[int, list[dict]]:
+    """Объединяет одинаковые EQ-претензии без потери страниц и оснований."""
+    result: dict[int, list[dict]] = defaultdict(list)
+    groups: dict[tuple, dict] = {}
+    for rows in candidates.values():
+        for row in rows:
+            details = row["equipment_details"]
+            key = tuple(
+                str(details.get(name) or "").casefold()
+                for name in (
+                    "manufacturer",
+                    "model",
+                    "variant",
+                    "article",
+                    "object_ref",
+                    "property_name",
+                    "project_code",
+                    "under",
+                    "mode",
+                    "condition",
+                    "configuration",
+                    "applicability_status",
+                    "comparison_status",
+                )
+            )
+            for value, unit in (
+                ("project_value", "project_unit"),
+                ("manufacturer_value", "manufacturer_unit"),
+            ):
+                key += (
+                    equipment_value_key(
+                        details[value], details[unit], details["property_name"]
+                    )
+                    or (details[value], details[unit]),
+                )
+            if not details.get("object_ref"):
+                key += (row["page"],)
+            key += (tuple(row["equipment_documentation_source_ids"]),)
+            previous = groups.get(key)
+            if previous is None:
+                groups[key] = row
+                result[row["page"]].append(row)
+                continue
+            for field in ("equipment_documentation_basis_sources", "origin_assertions"):
+                previous[field].extend(
+                    part for part in row[field] if part not in previous[field]
+                )
+            previous["evidence_locations"].append(
+                {
+                    "page": row["page"],
+                    "source_id": row["finding_id"],
+                    "text": row["evidence"],
+                    "visual_regions": row["visual_regions"],
+                }
+            )
+            previous["origin_assertions"].append(
+                {
+                    "origin": "merged_equipment_comparison",
+                    "finding_id": row["finding_id"],
+                    "page": row["page"],
+                    "evidence": row["evidence"],
+                    "visual_regions": row["visual_regions"],
+                    "equipment_details": details,
+                }
+            )
+            if row["page"] == previous["page"]:
+                previous["visual_regions"].extend(
+                    part
+                    for part in row["visual_regions"]
+                    if part not in previous["visual_regions"]
+                )
+    return result

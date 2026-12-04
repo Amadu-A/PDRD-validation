@@ -166,7 +166,12 @@ def test_pdf_stage_batch_topology_is_ordered() -> None:
         "Understand Pages Stage",
     ]
 
-    assert _successors(workflow, "Understand Pages Stage") == ["Use Equipment Search"]
+    assert _successors(workflow, "Understand Pages Stage") == [
+        "Continue Understand Pages Stage Response"
+    ]
+    assert _successors(workflow, "Continue Understand Pages Stage Response") == [
+        "Use Equipment Search"
+    ]
     assert (
         workflow["connections"]["Use Equipment Search"]["main"][1][0]["node"]
         == "Use Document Context"
@@ -174,7 +179,12 @@ def test_pdf_stage_batch_topology_is_ordered() -> None:
     assert _successors(workflow, "Continue Build Document Context") == [
         "Create Document Context"
     ]
-    assert _successors(workflow, "Create Document Context") == ["Understand Page"]
+    assert _successors(workflow, "Create Document Context") == [
+        "Continue Create Document Context Retrieval Response"
+    ]
+    assert _successors(
+        workflow, "Continue Create Document Context Retrieval Response"
+    ) == ["Understand Page"]
 
     assert _successors(
         workflow,
@@ -197,11 +207,23 @@ def test_pdf_stage_batch_topology_is_ordered() -> None:
         "Check Norms",
     ]
 
-    assert _successors(workflow, "Check Norms") == ["Use Cross-Page Consistency"]
+    assert _successors(workflow, "Check Norms") == ["Continue Check Norms Response"]
+    assert _successors(workflow, "Continue Check Norms Response") == [
+        "Stored Norm Check Results"
+    ]
+    assert _successors(workflow, "Resolve Norm Check Response") == [
+        "Use Cross-Page Consistency"
+    ]
     assert _successors(workflow, "Continue Cross-Page Consistency") == [
         "Check Cross-Page Consistency"
     ]
     assert _successors(workflow, "Check Cross-Page Consistency") == [
+        "Continue Check Cross-Page Consistency Response"
+    ]
+    assert _successors(workflow, "Continue Check Cross-Page Consistency Response") == [
+        "Stored Cross-Page Results"
+    ]
+    assert _successors(workflow, "Resolve Cross-Page Response") == [
         "Merge Cross-Page Checks"
     ]
     assert _successors(workflow, "Merge Cross-Page Checks") == [
@@ -232,6 +254,10 @@ def test_pdf_stage_batch_topology_is_ordered() -> None:
     assert _successors(
         workflow,
         "Finalize Findings",
+    ) == ["Continue Finalize Findings Response"]
+    assert _successors(
+        workflow,
+        "Resolve Finalization Response",
     ) == [
         "Progress Build Result",
         "Gate Build Result",

@@ -4,10 +4,20 @@
 
 from dataclasses import dataclass
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 
-from pdrd_document_service.domain.pdf import (
-    PdfNormalizedBoundingBox,
-)
+from pdrd_document_service.application.ports.pdf import PdfProcessingError
+from pdrd_document_service.domain.pdf import PdfNormalizedBoundingBox
+
+
+class PdfAnnotationGenerationError(PdfProcessingError):
+    """Ошибка генерации с безопасной стадией; исходная причина остаётся в цепочке."""
+
+    def __init__(self, *, operation: str, page_number: int | None) -> None:
+        """Сохраняет место сбоя без текста документа и внутренних путей."""
+        super().__init__("Не удалось сформировать PDF с аннотациями.")
+        self.operation = operation
+        self.page_number = page_number
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +43,19 @@ class PdfReportField:
 
     label: str
     value: str
+    href: str | None = None
+
+    def __post_init__(self):
+        """PDF не должен исполнять произвольную схему ссылки из текста замечания."""
+        if self.href:
+            parsed = urlsplit(self.href)
+            if (
+                parsed.scheme not in {"https", "http"}
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+            ):
+                raise ValueError("Допустима только HTTP(S)-ссылка без учётных данных.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +88,7 @@ class PdfTextReport:
         str,
         ...,
     ]
+    findings_label: str = "Замечания"
 
 
 class PdfAnnotationWriter(Protocol):

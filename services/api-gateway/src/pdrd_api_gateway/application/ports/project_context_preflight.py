@@ -63,6 +63,8 @@ class ProjectContextPreflightCoordinator(Protocol):
         file_name: str,
         start_page: int,
         end_page: int,
+        prompt_version: str | None = None,
+        prompt_snapshot_ref: str | None = None,
     ) -> ProjectContextPreflightResult:
         """Проверяет диапазон и гарантирует ready reusable cache."""
         ...

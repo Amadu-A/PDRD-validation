@@ -10,12 +10,24 @@ cd "${repository_root}"
 active_suite=""
 current_stage="Общие проверки"
 stage_number=1
+test_subnet="${PDRD_QUALITY_TEST_SUBNET:-}"
+if [[ -n "${test_subnet}" && ! "${test_subnet}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]]; then
+    printf 'PDRD_QUALITY_TEST_SUBNET должен быть IPv4 CIDR.\n' >&2
+    exit 2
+fi
 
 compose_suite() {
     local suite="$1"
     shift
-    docker compose -p "pdrd-${suite}-test" \
-        -f "${repository_root}/ops/compose.${suite}-test.yaml" "$@"
+    local config="${repository_root}/ops/compose.${suite}-test.yaml"
+    if [[ -n "${test_subnet}" ]]; then
+        # Одну подсеть можно использовать повторно: наборы запускаются последовательно.
+        printf 'networks:\n  %s-test-only:\n    ipam:\n      config:\n        - subnet: "%s"\n' \
+            "${suite}" "${test_subnet}" |
+            docker compose -p "pdrd-${suite}-test" -f "${config}" -f - "$@"
+        return
+    fi
+    docker compose -p "pdrd-${suite}-test" -f "${config}" "$@"
 }
 
 finish() {

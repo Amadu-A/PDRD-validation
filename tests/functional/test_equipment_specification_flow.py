@@ -181,10 +181,15 @@ async def test_all_31_pages_and_specification_survive_http_and_final_workflow(
             if item["model"]
         }
         assert [page["page_number"] for page in pages] == list(range(1, 32))
-        assert all(
-            PageFactsPayload.model_validate(page["facts"]).to_domain().normative_queries
-            for page in pages
-        )
+        for page, source in zip(pages, extracted["pages"], strict=True):
+            # Программные PageFacts не выдумывают запросы: следующий прежний этап
+            # строит их из всех объектов и исходного текста, без ещё одного VLM.
+            queries = await client.post(
+                "/internal/v1/pages/normative-queries",
+                json={"page_facts": page["facts"], "extracted_text": source["text"]},
+            )
+            assert queries.status_code == 200 and queries.json()["queries"]
+            assert PageFactsPayload.model_validate(page["facts"]).to_domain().objects
         for request in vision.generate_json.await_args_list:
             kwargs = request.kwargs
             if kwargs["stage"].startswith("page_understanding:"):
@@ -262,7 +267,9 @@ async def test_bad_specification_is_http_422_before_any_gpu(extracted):
     vision.generate_json.assert_not_awaited()
 
 
-async def test_stage_cancellation_between_refinement_and_main_is_http_409(extracted):
+async def test_stage_cancellation_between_refinement_and_main_is_regular_response(
+    extracted,
+):
     """Отмена после короткого уточнения не начинает следующий GPU-запрос."""
     payload = stage_body(extracted, False)
     item = payload["items"][26]
@@ -282,8 +289,8 @@ async def test_stage_cancellation_between_refinement_and_main_is_http_409(extrac
         response = await client.post(
             "/internal/v1/stages/understand-pages", json=payload
         )
-    assert (
-        response.status_code == 409
-        and response.json()["detail"]["code"] == "analysis_cancelled"
-    )
+    assert response.status_code == 200 and response.json() == {
+        "items": [],
+        "cancelled": True,
+    }
     assert vision.generate_json.await_count == 1

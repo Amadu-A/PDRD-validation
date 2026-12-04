@@ -28,6 +28,7 @@ class KnowledgeEquipmentFactIndex:
         pages: tuple[tuple[int, str], ...],
         *,
         vision_facts: tuple[dict[str, Any], ...] = (),
+        isolated: bool = False,
     ) -> tuple[str, tuple[dict[str, Any], ...]]:
         """Полагается на кэш Knowledge по SHA и версиям извлекателя."""
         response = await self.client.post(
@@ -39,6 +40,8 @@ class KnowledgeEquipmentFactIndex:
                 "model": snapshot.model,
                 "variant": snapshot.variant,
                 "properties": list(identity.properties[:8]),
+                "reference_mode": snapshot.applicability == "technical_reference",
+                **({"isolated": True} if isolated else {}),
                 "vision_facts": list(vision_facts),
                 "pages": [{"page": page, "text": content} for page, content in pages],
             },

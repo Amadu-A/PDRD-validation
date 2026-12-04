@@ -99,7 +99,7 @@ def test_visualization_refines_absence_findings_without_losing_pdf_anchor() -> N
 def test_vlm_prompt_localizes_absence_evidence_area() -> None:
     """VLM не должен автоматически объявлять отсутствующий object unlocated."""
     source = _read(
-        ANALYSIS_LOCALIZATION,
+        ANALYSIS_LOCALIZATION.parent.parent / "prompt_resources.py",
     )
 
     assert "ОБЛАСТЬ ДОКАЗАТЕЛЬСТВА ОТСУТСТВИЯ" in source

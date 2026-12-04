@@ -13,6 +13,10 @@ from pdrd_knowledge_service.core.container import (
     build_container,
 )
 from pdrd_knowledge_service.core.observability import configure_experience_logging
+from pdrd_knowledge_service.infrastructure.analysis_control import HttpAnalysisControl
+from pdrd_knowledge_service.transport.http.embedding_lifecycle import (
+    EmbeddingLifecycleMiddleware,
+)
 from pdrd_knowledge_service.transport.http.routers.document_context import (
     router as document_context_router,
 )
@@ -27,6 +31,12 @@ from pdrd_knowledge_service.transport.http.routers.normative_categories import (
 )
 from pdrd_knowledge_service.transport.http.routers.normative_documents import (
     router as normative_documents_router,
+)
+from pdrd_knowledge_service.transport.http.routers.normative_requirements import (
+    readiness_router as normative_atomic_readiness_router,
+)
+from pdrd_knowledge_service.transport.http.routers.normative_requirements import (
+    router as normative_requirements_router,
 )
 from pdrd_knowledge_service.transport.http.routers.normative_sections import (
     router as normative_sections_router,
@@ -60,6 +70,10 @@ def create_app(
     )
 
     application.state.container = application_container
+    application.add_middleware(
+        EmbeddingLifecycleMiddleware,
+        check_control=HttpAnalysisControl(settings.analysis_control_base_url).get,
+    )
 
     application.include_router(
         health_router,
@@ -75,6 +89,8 @@ def create_app(
 
     application.include_router(document_context_router)
     application.include_router(equipment_facts_router)
+    application.include_router(normative_requirements_router)
+    application.include_router(normative_atomic_readiness_router)
 
     application.include_router(
         normative_sections_router,

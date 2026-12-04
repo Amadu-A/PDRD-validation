@@ -19,8 +19,23 @@ from pydantic import BaseModel, Field
 from pdrd_analysis_service.application.equipment_pipeline import (
     compare_equipment_stage,
 )
+from pdrd_analysis_service.application.normative_protocol import (
+    compact_page_metrics,
+    publish_independent,
+)
+from pdrd_analysis_service.application.ports.normative_protocol import (
+    NormativeProtocolUnavailable,
+)
 from pdrd_analysis_service.application.ports.vision_model import (
     VisionModelError,
+)
+from pdrd_analysis_service.application.stage_transport import (
+    STAGE_RESPONSE_BYTES,
+    archive_stage_items,
+)
+from pdrd_analysis_service.application.use_cases.document_context import DocumentPage
+from pdrd_analysis_service.application.vision_execution import (
+    current_vision_execution,
 )
 from pdrd_analysis_service.core.container import (
     ApplicationContainer,
@@ -42,6 +57,7 @@ from pdrd_analysis_service.domain.equipment_specification import (
 from pdrd_analysis_service.transport.http.dependencies import (
     get_container,
 )
+from pdrd_analysis_service.transport.http.response_budget import response_bytes
 from pdrd_analysis_service.transport.http.schemas import (
     CheckNormsRequest,
     CheckNormsResponse,
@@ -68,8 +84,9 @@ from pdrd_analysis_service.transport.http.schemas import (
     UnderstandPageResponse,
     UserPackageSourcePayload,
 )
+from pdrd_analysis_service.transport.http.vision_execution import page_execution_context
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(page_execution_context)])
 
 
 def _decode_image(
@@ -134,9 +151,10 @@ def _page_facts_payload(
         equipment_identities=(
             list(facts.equipment_identities) if include_equipment else None
         ),
-        equipment_specification=facts.equipment_specification
-        if include_equipment
-        else None,
+        equipment_specification=facts.equipment_specification,
+        visual_specification_rows=list(facts.visual_specification_rows),
+        visual_specification_notes=list(facts.visual_specification_notes),
+        graphical_targets=list(facts.graphical_targets),
     )
 
 
@@ -152,6 +170,7 @@ def _normative_source_payload(
         section_id=source.section_id,
         category_id=source.category_id,
         source_sha256=source.source_sha256,
+        atomic_requirement=source.atomic_requirement,
         source_file=source.source_file,
         source_path=source.source_path,
         page=source.page,
@@ -512,6 +531,7 @@ async def understand_page_controlled(
 @router.post(
     "/internal/v1/pages/normative-queries",
     response_model=NormativeQueriesResponse,
+    response_model_exclude_none=True,
 )
 async def normative_queries(
     request: NormativeQueriesRequest,
@@ -526,6 +546,7 @@ async def normative_queries(
     queries = container.build_normative_queries.execute(
         page_facts=(request.page_facts.to_domain()),
         extracted_text=(request.extracted_text),
+        section_id=request.section_id,
         project_context_texts=tuple(
             request.project_context_texts,
         ),
@@ -534,6 +555,15 @@ async def normative_queries(
     return NormativeQueriesResponse(
         queries=list(
             queries,
+        ),
+        protected_query_count=(
+            container.build_normative_queries.baseline_count(
+                page_facts=request.page_facts.to_domain(),
+                extracted_text=request.extracted_text,
+                project_context_texts=tuple(request.project_context_texts),
+            )
+            if container.build_normative_queries.requirement_plan_enabled
+            else None
         ),
     )
 
@@ -552,7 +582,36 @@ async def check_norms(
     ],
 ) -> CheckNormsResponse:
     """Проверяет лист по N/T/U sources."""
-    return await check_norms_controlled(request=request, container=container)
+    response = await check_norms_controlled(request=request, container=container)
+    return await _bounded_single_response(
+        response, request, container, request.page_number
+    )
+
+
+async def _bounded_single_response(response, request, container, page):
+    """Сохраняет тот же бюджет одиночных CAD-операций и больших страниц финализации."""
+    if await response_bytes(response) <= STAGE_RESPONSE_BYTES:
+        return response
+
+    async def check_cancellation():
+        """Использует существующий контекст отмены страницы без новых GPU-вызовов."""
+        context = current_vision_execution.get()
+        if context is not None:
+            await context.checkpoint()
+
+    try:
+        ref = await archive_stage_items(
+            items=[{"page_number": page, "result": response.model_dump(mode="json")}],
+            document_id=request.document_id,
+            scope=request.normative_corpus,
+            writer=container.normative_protocol_writer,
+            check_cancellation=check_cancellation,
+        )
+    except NormativeProtocolUnavailable as error:
+        raise HTTPException(503, str(error)) from error
+    return type(response)(
+        summary=response.summary, findings=[], metrics={}, results_reference=ref
+    )
 
 
 async def check_norms_controlled(
@@ -566,6 +625,37 @@ async def check_norms_controlled(
         encoded=request.image_base64,
         max_bytes=(container.settings.pipeline.max_image_bytes),
     )
+
+    independent = None
+    review = getattr(container, "independent_normative_review", None)
+    if review is not None and request.normative_corpus is not None:
+        if request.document_id is None:
+            raise HTTPException(422, "Независимая проверка требует ID задания.")
+
+        async def catalog_cancellation() -> None:
+            """Использует ту же проверку отмены, что и обычный Check Norms."""
+            if check_cancellation is not None:
+                await check_cancellation()
+
+        scope = request.normative_corpus
+        independent = await review.execute(
+            document_id=str(request.document_id),
+            section_id=str(scope.section_id),
+            document_ids=tuple(str(value) for value in scope.document_ids),
+            generation_ids={
+                str(key): str(value) for key, value in scope.generation_ids.items()
+            },
+            assessed_on=scope.assessed_on.isoformat() if scope.assessed_on else None,
+            pages=(
+                DocumentPage(
+                    request.page_number,
+                    request.extracted_text,
+                    "",
+                    request.page_facts.to_domain().document_facts,
+                ),
+            ),
+            check_cancellation=catalog_cancellation,
+        )
 
     try:
         (
@@ -591,6 +681,15 @@ async def check_norms_controlled(
             document_context_sources=tuple(
                 source.to_domain() for source in request.document_context_sources
             ),
+            **(
+                {
+                    "project_context_sources": tuple(
+                        source.to_domain() for source in request.project_context_sources
+                    )
+                }
+                if request.project_context_sources
+                else {}
+            ),
             image_bytes=image,
             normative_system_prompt=(request.normative_system_prompt),
             **(
@@ -602,13 +701,13 @@ async def check_norms_controlled(
 
     except VisionModelError as error:
         raise HTTPException(
-            status_code=(status.HTTP_503_SERVICE_UNAVAILABLE),
-            detail=str(
-                error,
-            ),
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE
+            if error.status_code is None or error.retryable
+            else status.HTTP_502_BAD_GATEWAY,
+            detail=str(error),
         ) from error
 
-    return CheckNormsResponse(
+    response = CheckNormsResponse(
         summary=summary,
         findings=[
             _finding_draft_payload(
@@ -618,6 +717,28 @@ async def check_norms_controlled(
         ],
         metrics=metrics.as_dict(),
     )
+    if independent is not None:
+        response.findings.extend(
+            _finding_draft_payload(finding) for finding in independent.findings
+        )
+        try:
+            projected = await publish_independent(
+                writer=container.normative_protocol_writer,
+                result=independent,
+                document_id=request.document_id,
+                scope=request.normative_corpus,
+                page_metrics=(
+                    {"page_number": request.page_number, "metrics": response.metrics},
+                ),
+                check_cancellation=catalog_cancellation,
+            )
+        except NormativeProtocolUnavailable as error:
+            raise HTTPException(503, str(error)) from error
+        compact_page_metrics(
+            response.metrics, projected["requirement_plan"]["protocol"]
+        )
+        response.metrics["independent_normative"] = projected
+    return response
 
 
 @router.post(
@@ -696,32 +817,27 @@ async def finalize_findings(
         for finding in request.findings
     }
 
-    (
-        summary,
-        findings,
-        metrics,
-    ) = await container.finalize_findings.execute(
-        findings=tuple(finding.to_domain() for finding in request.findings),
-        experience_by_finding={
-            finding_id: tuple(source.to_domain() for source in sources)
-            for (
-                finding_id,
-                sources,
-            ) in request.experience_by_finding.items()
-        },
-        normative_candidates=tuple(
-            source.to_domain() for source in request.normative_candidates
-        ),
-        normative_candidates_by_finding={
-            finding_id: tuple(source.to_domain() for source in sources)
-            for (
-                finding_id,
-                sources,
-            ) in request.normative_candidates_by_finding.items()
-        },
-    )
+    try:
+        summary, findings, metrics = await container.finalize_findings.execute(
+            findings=tuple(finding.to_domain() for finding in request.findings),
+            experience_by_finding={
+                finding_id: tuple(source.to_domain() for source in sources)
+                for finding_id, sources in request.experience_by_finding.items()
+            },
+            normative_candidates=tuple(
+                source.to_domain() for source in request.normative_candidates
+            ),
+            normative_candidates_by_finding={
+                finding_id: tuple(source.to_domain() for source in sources)
+                for finding_id, sources in request.normative_candidates_by_finding.items()
+            },
+        )
+    except VisionModelError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)
+        ) from error
 
-    return FinalizeResponse(
+    response = FinalizeResponse(
         summary=summary,
         findings=[
             _final_finding_payload(
@@ -737,6 +853,14 @@ async def finalize_findings(
         ],
         metrics=metrics,
     )
+    if request.document_id is not None:
+        return await _bounded_single_response(
+            response,
+            request,
+            container,
+            request.findings[0].page if request.findings else 1,
+        )
+    return response
 
 
 @router.post("/internal/v1/stages/compare-equipment")
@@ -752,7 +876,7 @@ async def compare_equipment_http(payload: dict[str, Any]) -> dict[str, Any]:
 class EquipmentVisionRequest(BaseModel):
     """Одна ограниченная страница PDF производителя для адресного VLM."""
 
-    manufacturer: str = Field(min_length=1, max_length=200)
+    manufacturer: str = Field(default="", max_length=200)
     model: str = Field(min_length=1, max_length=200)
     variant: str = Field(default="", max_length=200)
     article: str = Field(default="", max_length=200)

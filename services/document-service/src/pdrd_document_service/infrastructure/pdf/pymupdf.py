@@ -3,6 +3,7 @@
 """PyMuPDF adapter для чтения и рендеринга PDF."""
 
 import math
+import re
 
 import fitz
 
@@ -20,7 +21,28 @@ from pdrd_document_service.domain.project_context import (
     PdfTextPage,
 )
 from pdrd_document_service.domain.specification import join_specification_pages
+from pdrd_document_service.infrastructure.pdf.native_text import native_text, shx_spans
 from pdrd_document_service.infrastructure.pdf.specification import extract_specification
+
+
+def _compact_native_text(text: str) -> str:
+    """Удаляет отступы до ограничения текста, сохраняя слова, строки и порядок чтения.
+
+    PyMuPDF sort=True может заполнить широкую страницу десятками тысяч пробелов.
+    Они не должны вытеснять строки спецификации или основную надпись из лимита.
+    Два пробела сохраняют границу разнесённых подписей для существующего
+    детектора позиций схемы. Табличная геометрия остаётся в text_words,
+    а изображение не изменяется.
+    """
+    return "\n".join(
+        re.sub(
+            r"[ \t]+",
+            lambda match: "  " if len(match[0]) > 1 or "\t" in match[0] else " ",
+            line,
+        ).strip()
+        for line in text.splitlines()
+        if line.strip()
+    )
 
 
 class PyMuPdfReader:
@@ -118,9 +140,8 @@ class PyMuPdfReader:
                     PdfTextPage(
                         number=page_number,
                         text=(
-                            document[page_number - 1].get_text(
-                                "text",
-                                sort=True,
+                            _compact_native_text(
+                                native_text(document[page_number - 1])
                             )[: self._text_limit]
                         ).strip(),
                     )
@@ -139,8 +160,8 @@ class PyMuPdfReader:
         page_number: int,
         include_equipment_specification: bool = False,
     ) -> PdfPage:
-        full_text = page.get_text("text", sort=True)
-        text = full_text[: self._text_limit].strip()
+        full_text = native_text(page)
+        text = _compact_native_text(full_text)[: self._text_limit].strip()
         specification = (
             extract_specification(page, page_number, full_text)
             if include_equipment_specification
@@ -177,7 +198,54 @@ class PyMuPdfReader:
             rendered_png=rendered_png,
             text_words=text_words,
             equipment_specification=specification,
+            graphic_lines=self._extract_graphic_lines(page),
         )
+
+    @staticmethod
+    def _extract_graphic_lines(page: fitz.Page) -> tuple[dict, ...]:
+        """Читает прямые PDF-пути для проверки выносок в системе координат слов.
+
+        Мелкие штрихи шрифта не используются как линии привязки. Текст, исходное
+        изображение, факты и области при этом сохраняются без изменений.
+        """
+        result = []
+        for path_index, path in enumerate(page.get_drawings()):
+            if path.get("color") is None:
+                continue
+            for item_index, item in enumerate(path["items"]):
+                if item[0] != "l":
+                    continue
+                first, second = item[1:3]
+                if abs(second - first) < 4:
+                    continue
+                if page.rotation:
+                    first, second = (
+                        first * page.rotation_matrix,
+                        second * page.rotation_matrix,
+                    )
+                values = (
+                    first.x / page.rect.width * 1000,
+                    first.y / page.rect.height * 1000,
+                    second.x / page.rect.width * 1000,
+                    second.y / page.rect.height * 1000,
+                )
+                if not all(0 <= value <= 1000 for value in values):
+                    continue
+                result.append(
+                    {
+                        "id": f"path-{path_index}-line-{item_index}",
+                        **dict(
+                            zip(
+                                ("x1", "y1", "x2", "y2"),
+                                (round(value, 3) for value in values),
+                                strict=True,
+                            )
+                        ),
+                        "width": round(float(path.get("width") or 0), 3),
+                        "color": list(path["color"]),
+                    }
+                )
+        return tuple(result)
 
     def _extract_text_words(
         self,
@@ -201,6 +269,11 @@ class PyMuPdfReader:
         raw_words = page.get_text(
             "words",
             sort=True,
+        )
+        first_shx_block = max((word[5] for word in raw_words), default=-1) + 1
+        raw_words.extend(
+            (*span["bbox"], span["text"], first_shx_block + index, 0, 0)
+            for index, span in enumerate(shx_spans(page))
         )
 
         result: list[PdfTextWord] = []

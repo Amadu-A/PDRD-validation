@@ -11,7 +11,13 @@ Architecture tests внутри Docker должны видеть frontend, n8n, 
 запуска pip install.
 """
 
+import os
+import shlex
+import subprocess
+import sys
 from pathlib import Path
+
+import yaml
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -20,6 +26,8 @@ QUALITY_DOCKERFILE = REPOSITORY_ROOT / "ops" / "Dockerfile.quality"
 QUALITY_DOCKERIGNORE = REPOSITORY_ROOT / "ops" / "Dockerfile.quality.dockerignore"
 
 USER_SERVICE_DOCKERFILE = REPOSITORY_ROOT / "services" / "user-service" / "Dockerfile"
+
+KNOWLEDGE_DOCKERFILE = REPOSITORY_ROOT / "services" / "knowledge-service" / "Dockerfile"
 
 USER_SERVICE_DOCKERIGNORE = (
     REPOSITORY_ROOT / "services" / "user-service" / ".dockerignore"
@@ -79,6 +87,49 @@ def test_quality_dockerfile_prepares_editable_services_before_pip() -> None:
     assert services_position < pip_install_position < repository_position
 
 
+def test_knowledge_runner_collects_integration_tests_with_its_actual_command() -> None:
+    """Проверяет загрузку всего серверного набора, включая относительные импорты.
+
+    Общий запуск pytest может скрыть неверный выбор сервисной конфигурации.
+    Здесь команда берётся из Compose и выполняется отдельно без обращения к БД и GPU.
+    """
+    stack = yaml.safe_load(
+        (REPOSITORY_ROOT / "ops/compose.knowledge-test.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    runner = stack["services"]["knowledge-test-runner"]
+    commands = "\n".join(runner["command"]).splitlines()
+    test_command = next(
+        shlex.split(line)
+        for line in commands
+        if line.strip().startswith("python -m pytest")
+    )
+    result = subprocess.run(
+        [sys.executable, *test_command[1:], "--collect-only", "-p", "no:cacheprovider"],
+        cwd=REPOSITORY_ROOT,
+        env={
+            **os.environ,
+            **{key: str(value) for key, value in runner["environment"].items()},
+            "PYTHONIOENCODING": "utf-8",
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "test_embedding_http_lifecycle.py::"
+        "test_real_search_route_distinguishes_input_validation_from_overload"
+    ) in result.stdout
+    assert (
+        "test_embedding_slots_database.py::"
+        "test_api_and_indexer_share_slots_and_release_after_failure"
+    ) in result.stdout
+
+
 def test_quality_context_keeps_architecture_inputs() -> None:
     """Не позволяет исключить файлы, читаемые architecture tests."""
     ignore_patterns = read_ignore_patterns()
@@ -112,6 +163,43 @@ def test_user_service_image_packages_migrations_and_runs_unprivileged() -> None:
     assert "pip install --no-cache-dir ." in content
     assert "USER app" in content
     assert "pdrd_user_service.main:app" in content
+
+
+def test_knowledge_build_checks_actual_migration_graph_as_runtime_user_without_database() -> (
+    None
+):
+    """Root quality runner не заменяет чтение настоящего Alembic graph от runtime UID.
+
+    Встроенная проверка сборки должна прочитать все ревизии после USER app,
+    не подключаясь к БД и не выполняя upgrade на стадии создания образа.
+    """
+    instructions = [
+        line.strip()
+        for line in KNOWLEDGE_DOCKERFILE.read_text(encoding="utf-8")
+        .replace("\\\n", " ")
+        .splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    runtime = instructions.index("FROM base AS runtime")
+    user = None
+    checked = False
+    for instruction in instructions[runtime + 1 :]:
+        if instruction.startswith("USER "):
+            user = instruction.removeprefix("USER ").strip()
+        if instruction.startswith("RUN ") and " -m alembic " in instruction:
+            assert user == "app", (
+                "Alembic smoke должен выполняться от того же пользователя, что runtime."
+            )
+            assert shlex.split(instruction.removeprefix("RUN ")) == [
+                "python",
+                "-m",
+                "alembic",
+                "-c",
+                "/app/alembic.ini",
+                "heads",
+            ]
+            checked = True
+    assert checked, "В сборке Knowledge отсутствует чтение миграций от USER app."
 
 
 def test_user_service_build_context_excludes_secrets_and_test_artifacts() -> None:

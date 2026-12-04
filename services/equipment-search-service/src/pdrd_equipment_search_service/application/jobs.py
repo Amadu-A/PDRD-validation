@@ -117,6 +117,8 @@ class SearchJobService:
     batch_size: int = 10
     adaptive_vision_ceiling: int = 8
     max_resume_runs: int = 3
+    pages_per_model: int = 6
+    extractions_per_model: int = 6
     _watcher: asyncio.Task[None] | None = field(default=None, init=False)
     _tasks: dict[UUID, asyncio.Task[None]] = field(default_factory=dict, init=False)
     _semaphore: asyncio.Semaphore = field(init=False)
@@ -132,6 +134,8 @@ class SearchJobService:
         job_id: UUID,
         identities: list[EquipmentIdentity],
         allow_unverified: bool,
+        *,
+        isolated_prompts: bool = False,
     ) -> dict:
         """Повторяет запрос идемпотентно и запускает очередь один раз."""
         by_key: dict[tuple[str, str, str], EquipmentIdentity] = {}
@@ -164,7 +168,10 @@ class SearchJobService:
             for identity in unique
         ]
         state = await self.repository.create_or_get(job_id, payload, allow_unverified)
-        state = await self.repository.configure(job_id, self.policy(len(unique)))
+        policy = self.policy(len(unique))
+        if isolated_prompts:
+            policy["isolated_prompts"] = True
+        state = await self.repository.configure(job_id, policy)
         if state["status"] == "queued":
             self._schedule(job_id)
         return state
@@ -202,6 +209,8 @@ class SearchJobService:
         """Ограничивает квоты числом моделей без выдачи каждому собственного GPU-бюджета."""
         return {
             "background": models > self.inline_models,
+            "pages_per_model": self.pages_per_model,
+            "extractions_per_model": self.extractions_per_model,
             "models": models,
             "query_limit": min(
                 1500, max(self.max_queries, models * self.queries_per_model)

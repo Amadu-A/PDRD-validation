@@ -420,6 +420,20 @@ class OfficeConversionSettings(BaseModel):
     )
 
 
+class EmbeddingRequestSettings(BaseModel):
+    """Ограниченный бюджет клиента; не параметры очереди общей модели."""
+
+    max_attempts: int = Field(default=5, ge=1, le=8)
+    max_elapsed_seconds: float = Field(default=120, gt=0, le=600)
+    backoff_seconds: float = Field(default=1, gt=0, le=10)
+    max_backoff_seconds: float = Field(default=15, gt=0, le=60)
+    max_batch_size: int = Field(default=4, ge=1, le=8)
+    max_concurrency: int = Field(default=1, ge=1, le=4)
+    max_waiters: int = Field(default=32, ge=1, le=128)
+    cache_entries: int = Field(default=256, ge=1, le=2048)
+    cache_ttl_seconds: float = Field(default=3600, gt=0, le=7200)
+
+
 class EmbeddingSettings(BaseModel):
     """Подключение к общему сервису эмбеддингов."""
 
@@ -633,6 +647,37 @@ class DocumentContextSettings(BaseModel):
     normalization_version: int = Field(default=1, ge=1, le=100)
 
 
+class NormativeRequirementsSettings(BaseModel):
+    """Восстановление atomic index отдельно от готовности chunk search и правового статуса."""
+
+    reconciliation_enabled: bool = False
+    reconciliation_interval_seconds: int = Field(default=60, ge=1, le=86400)
+    reconciliation_batch_size: int = Field(default=2, ge=1, le=200)
+    batch_size: int = Field(default=20, ge=1, le=200)
+    max_in_flight: int = Field(default=2, ge=1, le=32)
+    max_attempts: int = Field(default=3, ge=1, le=20)
+    stale_seconds: int = Field(default=600, ge=1, le=86400)
+    retry_backoff_seconds: int = Field(default=60, ge=0, le=86400)
+    max_ocr_pages: int = Field(default=10, ge=0, le=200)
+
+    def policy(self):
+        """Application получает независимую от Pydantic политику очереди."""
+        from pdrd_knowledge_service.application.normative_requirement_policy import (
+            NormativeRequirementPolicy,
+        )
+
+        return NormativeRequirementPolicy(
+            **self.model_dump(
+                include={
+                    "max_in_flight",
+                    "max_attempts",
+                    "stale_seconds",
+                    "retry_backoff_seconds",
+                }
+            )
+        )
+
+
 class Settings(BaseSettings):
     """Настройки Knowledge Service."""
 
@@ -707,6 +752,10 @@ class Settings(BaseSettings):
         default_factory=(NormativeIndexingSettings),
     )
 
+    normative_requirements: NormativeRequirementsSettings = Field(
+        default_factory=NormativeRequirementsSettings
+    )
+
     technical_assignment: TechnicalAssignmentSettings = Field(
         default_factory=(TechnicalAssignmentSettings),
     )
@@ -718,6 +767,11 @@ class Settings(BaseSettings):
     embedding: EmbeddingSettings = Field(
         default_factory=EmbeddingSettings,
     )
+
+    embedding_requests: EmbeddingRequestSettings = Field(
+        default_factory=EmbeddingRequestSettings
+    )
+    analysis_control_base_url: str = "http://api-gateway:8000"
 
     multimodal_embedding: MultimodalEmbeddingSettings = Field(
         default_factory=(MultimodalEmbeddingSettings),

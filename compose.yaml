@@ -1,7 +1,7 @@
 # compose.yaml
 # Проектный Docker-стек PDRD и серверный Review на основном frontend.
 #
-# Shared: RabbitMQ, n8n, shared-vlm, shared-embedding.
+# Shared: RabbitMQ, n8n, shared-vlm, shared-embedding, SearXNG.
 # Project-specific: PostgreSQL, Qdrant и application services.
 
 name: ${COMPOSE_PROJECT_NAME:-pdrd-validation-ai}
@@ -36,6 +36,7 @@ x-knowledge-service-environment: &knowledge-service-environment
   KNOWLEDGE_SERVICE_DATABASE__NAME: ${PDRD_POSTGRES_DB:-pdrd}
   KNOWLEDGE_SERVICE_DATABASE__USER: ${PDRD_POSTGRES_USER:-pdrd}
   KNOWLEDGE_SERVICE_DATABASE__PASSWORD: ${PDRD_POSTGRES_PASSWORD:?PDRD_POSTGRES_PASSWORD must be set in .env}
+  KNOWLEDGE_SERVICE_NORMATIVE_REQUIREMENTS__BATCH_SIZE: ${KNOWLEDGE_SERVICE_NORMATIVE_REQUIREMENTS__BATCH_SIZE:-20}
 
   KNOWLEDGE_SERVICE_BROKER__HOST: ${PDRD_RABBITMQ_HOST:-rabbitmq}
   KNOWLEDGE_SERVICE_BROKER__PORT: ${PDRD_RABBITMQ_PORT:-5672}
@@ -119,18 +120,6 @@ services:
     networks:
       - app-net
 
-  searxng:
-    image: ${PDRD_SEARXNG_IMAGE:-searxng/searxng@sha256:cc026dbee25b864d7f9731957cd5ef36ba2e2d61abd2996d57f1b863483e7409}
-    restart: unless-stopped
-    environment:
-      SEARXNG_SECRET: ${PDRD_EQUIPMENT_INTERNAL_KEY:?PDRD_EQUIPMENT_INTERNAL_KEY must be set in .env}
-      SEARXNG_BIND_ADDRESS: 0.0.0.0
-      SEARXNG_PORT: 8080
-    volumes:
-      - ./ops/searxng/settings.yml:/etc/searxng/settings.yml:ro
-    logging: *default-logging
-    networks: [app-net]
-
   equipment-search-migrate:
     build:
       context: ./services/equipment-search-service
@@ -144,6 +133,7 @@ services:
       EQUIPMENT_SEARCH_SERVICE_DATABASE__USER: ${PDRD_POSTGRES_USER:-pdrd}
       EQUIPMENT_SEARCH_SERVICE_DATABASE__PASSWORD: ${PDRD_POSTGRES_PASSWORD:?PDRD_POSTGRES_PASSWORD must be set in .env}
       EQUIPMENT_SEARCH_SERVICE_INTERNAL_KEY: ${PDRD_EQUIPMENT_INTERNAL_KEY:?PDRD_EQUIPMENT_INTERNAL_KEY must be set in .env}
+      EQUIPMENT_SEARCH_SERVICE_SEARXNG_URL: ${EQUIPMENT_SEARCH_SERVICE_SEARXNG_URL:-http://searxng:8080}
     command: ["python", "-m", "alembic", "-c", "alembic.ini", "upgrade", "head"]
     depends_on:
       postgres:
@@ -165,8 +155,6 @@ services:
         condition: service_completed_successfully
       document-service:
         condition: service_healthy
-      searxng:
-        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8601/health/ready', timeout=5)"]
       interval: 10s
@@ -174,7 +162,7 @@ services:
       retries: 10
       start_period: 10s
     logging: *default-logging
-    networks: [app-net]
+    networks: [app-net, ai-shared]
 
   equipment-search-service-tests:
     build:
@@ -203,10 +191,14 @@ services:
 
     restart: unless-stopped
 
+    tmpfs:
+      - /run/pdrd-prompt-sessions:uid=1000,gid=1000,mode=0700,size=64m
+
     env_file: *app-env-files
 
     environment:
       <<: *api-gateway-environment
+      API_GATEWAY_SESSION_PROMPTS_PATH: /run/pdrd-prompt-sessions/session.sqlite3
       API_GATEWAY_EQUIPMENT_SEARCH__ENABLED: "true"
       API_GATEWAY_EQUIPMENT_SEARCH__BASE_URL: http://equipment-search-service:8601
       API_GATEWAY_EQUIPMENT_SEARCH__INTERNAL_KEY: ${PDRD_EQUIPMENT_INTERNAL_KEY:?PDRD_EQUIPMENT_INTERNAL_KEY must be set in .env}
@@ -383,6 +375,15 @@ services:
     restart: unless-stopped
 
     env_file: *app-env-files
+
+    environment:
+      # Loopback из .env.example предназначен для клиентов на Docker host.
+      # В контейнере используем опубликованные DNS-контракты ai-shared.
+      SPEC_EXTRACTING_AI_BASE_URL: ${PDRD_SPEC_EXTRACTING_AI_INTERNAL_BASE_URL:-http://spec-extracting-ai-api-1:8083}
+      DOCLING_BASE_URL: ${PDRD_DOCLING_INTERNAL_BASE_URL:-http://docling-eval:5001}
+
+    volumes:
+      - document_extraction_artifacts:/data/extraction-artifacts
 
     ports:
       - "${DOCUMENT_SERVICE_BIND_IP:-127.0.0.1}:${DOCUMENT_SERVICE_HOST_PORT:-8301}:8301"
@@ -950,6 +951,7 @@ services:
       - app-net
 
 volumes:
+  document_extraction_artifacts:
   experience_index_quality:
   experience_crops:
   postgres_data:

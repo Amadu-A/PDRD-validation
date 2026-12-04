@@ -1,7 +1,7 @@
 // frontend/src/js/features/review/automatic.js
 
 /**
- * Review-адаптер рамок VLM и общих карточек групп: скрытие отклонённых частей,
+ * Review-адаптер независимых рамок и карточек: скрытие отклонённых находок,
  * растягивание и Undo. Пользовательская геометрия — локальное предложение,
  * она не становится подтверждённой серверной областью VLM.
  */
@@ -10,9 +10,12 @@ import {
   getVisualizationReview,
   pinReviewCallout,
   reviewCalloutBox,
+  replaceReviewRegions,
 } from "../analysis/visualization-review.js";
+import { restoredReviewGeometry } from "./restore-geometry.js";
 import { positionBox } from "./geometry.js";
 import { attachBoxResize } from "./resize.js";
+import { attachRegionEditor } from "./region-editor.js";
 
 function issueBox(entry) {
   return {
@@ -37,17 +40,23 @@ function measuredBox(node, pane) {
 export function createAutomaticReview({ onGeometry, onRecord, onStart, isEnabled = () => true }) {
   let entries = [];
   let resizers = [];
+  let visualizationRoot = null;
+  let regionEditors = [];
   const calloutBoxes = new Map();
 
   function dispose() {
+    for (const editor of regionEditors) editor.dispose();
+    regionEditors = [];
     for (const resize of resizers) resize.dispose();
     resizers = [];
     entries = [];
+    visualizationRoot = null;
     calloutBoxes.clear();
   }
 
   function mount(visualization) {
     dispose();
+    visualizationRoot = visualization;
     for (const page of visualization.querySelectorAll(".analysis-result__page-visualization")) {
       const adapter = getVisualizationReview(page);
       if (!adapter) continue;
@@ -55,10 +64,24 @@ export function createAutomaticReview({ onGeometry, onRecord, onStart, isEnabled
       for (const record of adapter.records) {
         if (!record.findingId) continue;
         const entry = {
-          ...record, adapter, rejected: false,
+          ...record, page, adapter, rejected: record.item.classList.contains("is-hidden"),
           boxes: record.bboxEntries.map(issueBox), resizers: [],
+          editableCount: record.secondaryEvidence ? 0 : record.bboxEntries.length,
         };
         entries.push(entry);
+        const pin = reviewCalloutBox(record.callout);
+        if (pin) calloutBoxes.set(record.callout, pin);
+
+        if (!record.secondaryEvidence) regionEditors.push(attachRegionEditor({
+          entry,
+          enabled: () => isEnabled() && !entry.rejected,
+          onStart() { cancelActive(); onStart(); },
+          onChange(boxes) {
+            const before = entry.boxes.slice(0, entry.editableCount).map((box) => ({ ...box }));
+            changeRegions(entry, boxes);
+            onRecord(entry.pageNumber, "изменение состава областей", () => changeRegions(entry, before));
+          },
+        }));
 
         record.bboxEntries.forEach((bbox, index) => {
           const apply = (box) => {
@@ -76,9 +99,10 @@ export function createAutomaticReview({ onGeometry, onRecord, onStart, isEnabled
           };
           const resize = attachBoxResize({
             node: bbox.node, page, label: "Область ошибки VLM",
+            movable: true,
             bounds: () => adapter.imagePane.getBoundingClientRect(),
             getBox: () => ({ ...entry.boxes[index] }),
-            enabled: () => !record.secondaryEvidence && (!record.documentEvidence || index < 4) && isEnabled() && !entry.rejected && page.dataset.reviewSelecting !== "true",
+            enabled: () => index < entry.editableCount && isEnabled() && !entry.rejected && page.dataset.reviewSelecting !== "true",
             onStart() {
               cancelActive();
               onStart();
@@ -118,6 +142,7 @@ export function createAutomaticReview({ onGeometry, onRecord, onStart, isEnabled
         const resize = attachBoxResize({
           node: record.callout, page, label: "Карточка замечания VLM",
           scrollContent: true,
+          movable: true,
           minimum: { minWidth: 130, minHeight: 80 },
           bounds: () => adapter.imagePane.getBoundingClientRect(),
           getBox: () => reviewCalloutBox(record.callout) ?? measuredBox(record.callout, adapter.imagePane),
@@ -156,36 +181,57 @@ export function createAutomaticReview({ onGeometry, onRecord, onStart, isEnabled
       entry.callout.classList.toggle("is-hidden", allRejected);
       entry.adapter.redraw();
     }
+    refreshAccess();
+  }
+
+  function refreshAccess() {
+    for (const editor of regionEditors) editor.refreshAccess();
   }
 
   function snapshot(findingId) {
     return entries.filter((entry) => entry.findingId === findingId && !entry.secondaryEvidence).map((entry) => ({
       page_number: entry.pageNumber,
-      proposed_issue_boxes: (entry.documentEvidence ? entry.boxes.slice(0, 4) : entry.boxes).map((box) => ({ ...box })),
+      proposed_issue_boxes: entry.boxes.slice(0, entry.editableCount).map((box) => ({ ...box })),
       callout_box: calloutBoxes.has(entry.callout) ? { ...calloutBoxes.get(entry.callout) } : null,
     }));
   }
 
   function cancelActive() {
     for (const resize of resizers) resize.cancel();
+    for (const editor of regionEditors) editor.cancel();
+  }
+
+  /** Перестраивает рамки только выбранной находки; соседние правки и закрепления остаются. */
+  function changeRegions(entry, boxes) {
+    const root = visualizationRoot;
+    const current = entries.find((item) => item.findingId === entry.findingId && item.pageNumber === entry.pageNumber);
+    if (!current) return;
+    dispose();
+    replaceReviewRegions(current.adapter, current, boxes);
+    mount(root);
+    onGeometry([entry.findingId]);
   }
 
   /** Восстанавливает только операционные правки; они не подтверждают области VLM. */
   function restore(findings) {
+    const byId = new Map(findings.map((row) => [row.finding_id, row]));
+    const changes = entries.flatMap((entry) => {
+      const row = byId.get(entry.findingId);
+      if (!row) return [];
+      const geometry = restoredReviewGeometry(entry, row);
+      return geometry.boxes.length === entry.bboxEntries.length ? [] : [{ entry, geometry }];
+    });
+    if (changes.length) {
+      const root = visualizationRoot;
+      dispose();
+      for (const { entry, geometry } of changes) replaceReviewRegions(entry.adapter, entry, geometry.boxes);
+      mount(root);
+    }
     for (const row of findings) {
       for (const entry of entries.filter((item) => item.findingId === row.finding_id)) {
-        const evidence = (row.evidence_locations ?? []).filter((location) => location.page === entry.pageNumber);
-        const boxes = entry.secondaryEvidence
-          ? evidence.flatMap((location) => (location.proposed_regions ?? []).map((region) => region.bbox))
-          : row.display_regions ?? row.proposed_regions.map((region) => region.bbox);
-        const fixedPrimaryEvidence = entry.documentEvidence && !entry.secondaryEvidence
-          && boxes.length <= 4 && boxes.length < entry.bboxEntries.length;
-        if (boxes.length !== entry.bboxEntries.length && !fixedPrimaryEvidence) {
-          throw new Error("Геометрия Review не соответствует серверной визуализации.");
-        }
-        entry.boxes = fixedPrimaryEvidence
-          ? [...boxes.map((box) => ({ ...box })), ...entry.boxes.slice(boxes.length)]
-          : boxes.map((box) => ({ ...box }));
+        const { boxes, editableCount } = restoredReviewGeometry(entry, row);
+        entry.boxes = boxes;
+        entry.editableCount = editableCount;
         entry.bboxEntries.forEach((bbox, index) => {
           const box = entry.boxes[index];
           Object.assign(bbox.box, { xMin: box.x_min, yMin: box.y_min, xMax: box.x_max, yMax: box.y_max });
@@ -202,5 +248,5 @@ export function createAutomaticReview({ onGeometry, onRecord, onStart, isEnabled
     }
   }
 
-  return { mount, dispose, setRejected, snapshot, cancelActive, restore };
+  return { mount, dispose, setRejected, snapshot, cancelActive, restore, refreshAccess };
 }

@@ -88,7 +88,7 @@ def test_analysis_keeps_user_sources_separate_from_normative_basis() -> None:
         encoding="utf-8",
     )
 
-    prompt = (ANALYSIS_ROOT / "application" / "prompts.py").read_text(
+    prompt = (ANALYSIS_ROOT / "application" / "prompt_resources.py").read_text(
         encoding="utf-8",
     )
 

@@ -22,11 +22,16 @@ from fastapi import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from pdrd_api_gateway.application.normative_diagnostics import normative_diagnostics
 from pdrd_api_gateway.application.ports.normative_catalog import (
     NormativeCatalogReadError,
 )
 from pdrd_api_gateway.application.ports.normative_catalog_management import (
     NormativeCatalogUnavailableError,
+)
+from pdrd_api_gateway.application.ports.normative_protocol import (
+    NormativeProtocolError,
+    NormativeProtocolNotFound,
 )
 from pdrd_api_gateway.application.ports.pdf_selection import (
     InvalidPdfSelectionError,
@@ -75,6 +80,9 @@ from pdrd_api_gateway.domain.technical_assignment_access import (
 )
 from pdrd_api_gateway.transport.http.dependencies import (
     get_container,
+)
+from pdrd_api_gateway.transport.http.routers.session_prompts import (
+    snapshot_for_submission,
 )
 from pdrd_api_gateway.transport.http.schemas.analyses import (
     AnalysisAcceptedResponse,
@@ -479,6 +487,13 @@ async def create_analysis(
         normative_document_ids,
     )
 
+    if (
+        request.app.state.session_prompts is not None
+        and normative_prompt_override_enabled
+    ):
+        raise HTTPException(
+            422, "Примените изменения через сессионный редактор промптов."
+        )
     if authorizer is not None and normative_prompt_override_enabled:
         denial = await authorizer.require(
             request, ("working_prompt.use", "system_prompt.manage")
@@ -532,6 +547,9 @@ async def create_analysis(
         )
 
     try:
+        prompt_snapshot = await snapshot_for_submission(request)
+        if prompt_snapshot is not None:
+            execute_kwargs["prompt_snapshot"] = prompt_snapshot
         job = await use_case.execute(
             **execute_kwargs,
         )
@@ -672,6 +690,24 @@ async def get_analysis_result(
                 error,
             ),
         ) from error
+
+
+@router.get("/{job_id}/diagnostics/normative")
+async def get_normative_diagnostics(
+    job_id: UUID,
+    container: Annotated[ApplicationContainer, Depends(get_container)],
+) -> dict:
+    """Возвращает короткую сводку сохранённого результата с теми же правами владельца задания."""
+    result = await get_analysis_result(job_id, container)
+    if container.normative_protocol is not None:
+        try:
+            result = await container.normative_protocol.hydrate_metrics(job_id, result)
+        except (NormativeProtocolError, NormativeProtocolNotFound) as error:
+            raise HTTPException(
+                503,
+                "Полный нормативный протокол недоступен; счётчики не подменены нулём.",
+            ) from error
+    return normative_diagnostics(result, job_id=str(job_id))
 
 
 @router.get(

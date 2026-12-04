@@ -4,6 +4,7 @@
 
 import re
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import (
@@ -511,6 +512,7 @@ class Settings(BaseSettings):
     )
 
     docs_enabled: bool = True
+    session_prompts_path: Path | None = None
 
     database: DatabaseSettings = Field(
         default_factory=DatabaseSettings,

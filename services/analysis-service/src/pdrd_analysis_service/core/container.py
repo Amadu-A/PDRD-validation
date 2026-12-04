@@ -5,9 +5,15 @@
 from dataclasses import dataclass
 
 from pdrd_analysis_service.application.equipment_vision import ExtractEquipmentVision
+from pdrd_analysis_service.application.independent_normative import (
+    IndependentNormativeReview,
+)
 from pdrd_analysis_service.application.limited_vision import LimitedVisionModel
 from pdrd_analysis_service.application.ports.analysis_progress import (
     AnalysisProgressProbe,
+)
+from pdrd_analysis_service.application.ports.normative_protocol import (
+    NormativeProtocolWriter,
 )
 from pdrd_analysis_service.application.use_cases import (
     AugmentProjectContext,
@@ -33,6 +39,13 @@ from pdrd_analysis_service.core.settings import (
 )
 from pdrd_analysis_service.infrastructure.analysis_progress import (
     HttpAnalysisProgressProbe,
+)
+from pdrd_analysis_service.infrastructure.image_cropper import PilImageCropper
+from pdrd_analysis_service.infrastructure.normative_protocol import (
+    HttpNormativeProtocolWriter,
+)
+from pdrd_analysis_service.infrastructure.normative_requirements import (
+    HttpNormativeRequirementsReader,
 )
 from pdrd_analysis_service.infrastructure.vllm import (
     VllmStructuredVisionModel,
@@ -70,6 +83,8 @@ class ApplicationContainer:
 
     analysis_progress_probe: AnalysisProgressProbe | None = None
     extract_equipment_vision: ExtractEquipmentVision | None = None
+    independent_normative_review: IndependentNormativeReview | None = None
+    normative_protocol_writer: NormativeProtocolWriter | None = None
 
 
 def build_container() -> ApplicationContainer:
@@ -91,6 +106,7 @@ def build_container() -> ApplicationContainer:
         delegate=LimitedVisionModel(
             shared_vlm,
             max_concurrent=settings.pipeline.vlm_stage_concurrency,
+            token_budget=settings.pipeline.vlm_inflight_token_budget,
         ),
         provider_identity=(f"{settings.vlm.base_url.rstrip('/')}|{settings.vlm.model}"),
         root_path=(settings.vlm.cache.root_path),
@@ -107,6 +123,19 @@ def build_container() -> ApplicationContainer:
 
     return ApplicationContainer(
         settings=settings,
+        normative_protocol_writer=HttpNormativeProtocolWriter(
+            settings.progress.base_url
+        ),
+        independent_normative_review=(
+            IndependentNormativeReview(
+                HttpNormativeRequirementsReader(
+                    base_url=settings.normative_plan.knowledge_base_url,
+                    timeout_seconds=settings.normative_plan.catalog_timeout_seconds,
+                )
+            )
+            if settings.normative_plan.enabled
+            else None
+        ),
         extract_equipment_vision=ExtractEquipmentVision(vision_model),
         check_cross_page_consistency=(
             CheckCrossPageConsistency(
@@ -129,9 +158,14 @@ def build_container() -> ApplicationContainer:
             vision_model=vision_model,
             num_predict=(settings.pipeline.page_facts_num_predict),
             max_facts_per_page=settings.pipeline.max_facts_per_page,
+            image_cropper=PilImageCropper(),
+            max_graphical_crops=settings.pipeline.max_graphical_crops,
         ),
         build_normative_queries=BuildNormativeQueries(
             max_queries=(settings.pipeline.max_normative_queries),
+            requirement_plan_enabled=settings.normative_plan.enabled,
+            max_additional_queries=settings.normative_plan.max_additional_queries,
+            priority_documents_by_section=settings.normative_plan.priority_documents_by_section,
         ),
         check_page_against_norms=(
             CheckPageAgainstNorms(
@@ -139,6 +173,7 @@ def build_container() -> ApplicationContainer:
                 num_predict=(settings.pipeline.norm_check_num_predict),
                 max_issues=(settings.pipeline.max_issues),
                 normative_text_limit=(settings.pipeline.normative_text_limit),
+                requirement_plan_enabled=settings.normative_plan.enabled,
             )
         ),
         check_page_against_technical_assignment=(

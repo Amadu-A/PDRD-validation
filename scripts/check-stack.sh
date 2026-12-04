@@ -324,7 +324,6 @@ check_service_state "api-gateway-outbox"
 check_service_state "api-gateway-worker"
 
 check_service_state "document-service"
-check_service_state "searxng"
 check_service_state "equipment-search-service"
 check_migrations_current "equipment-search-service" "identity" "Equipment Search"
 
@@ -367,6 +366,22 @@ echo "=== HTTP services ==="
 check_http \
     "Frontend HTTP" \
     "${frontend_probe_url}/"
+
+# HTML 200 не доказывает загрузку графа ES-модулей и запуск кнопок входа/Review.
+for asset in \
+    js/app.js \
+    js/features/auth/session.js \
+    js/features/review/controller.js \
+    js/features/analysis/visualization.js \
+    js/features/analysis/visualization-selection.js \
+    js/features/review/region-editor.js \
+    css/blocks/review-resize.css; do
+    check_http_status "Frontend asset ${asset}" "${frontend_probe_url}/${asset}" "200"
+    if (( review_active )); then
+        check_http_status "Review asset ${asset}" \
+            "http://127.0.0.1:${REVIEW_FRONTEND_PORT:-8081}/${asset}" "200"
+    fi
+done
 
 check_http \
     "Frontend -> API Gateway proxy" \
@@ -473,6 +488,38 @@ check_http \
 
 echo
 echo "=== Shared services ==="
+
+# Проверяем реальные адреса/ключи включённых интеграций из Document-контейнера.
+# Секреты не передаются в аргументы процесса и не выводятся в журнал.
+if docker compose exec -T document-service python3 - <<'PY' >/dev/null 2>&1
+import httpx
+from pdrd_document_service.core.settings import Settings
+
+settings = Settings()
+for config, health_path, expected in (
+    (settings.specification_service, "/api/v1/health/ready", ("ready", True)),
+    (settings.docling, "/health", ("status", "ok")),
+):
+    if not config.enabled:
+        continue
+    with httpx.Client(
+        base_url=config.base_url.rstrip("/"), timeout=10,
+        headers={"X-API-Key": config.api_key.get_secret_value()},
+    ) as client:
+        response = client.get(health_path)
+        response.raise_for_status()
+        assert response.json().get(expected[0]) == expected[1]
+        if config is settings.specification_service:
+            # У API нет списка заданий. Чтение отсутствующего UUID проверяет
+            # credential без создания задания или обращения к чужим данным.
+            response = client.get("/api/v1/extractions/00000000-0000-0000-0000-000000000000")
+            assert response.status_code == 404
+PY
+then
+    ok "Document Service -> enabled Spec/Docling integrations"
+else
+    bad "Document Service -> enabled Spec/Docling integrations (URL, key or readiness)"
+fi
 
 if docker compose exec \
     -T \

@@ -8,6 +8,11 @@ from uuid import UUID
 from pdrd_knowledge_service.application.use_cases.index_normative_document import (
     IndexNormativeDocument,
 )
+from pdrd_knowledge_service.application.use_cases.normative_requirements import (
+    BuildNormativeRequirements,
+    NormativeRequirementCatalog,
+)
+from pdrd_knowledge_service.core.embedding_runtime import build_embedding_runtime
 from pdrd_knowledge_service.core.settings import (
     get_settings,
 )
@@ -32,6 +37,9 @@ from pdrd_knowledge_service.infrastructure.office.libreoffice import (
 )
 from pdrd_knowledge_service.infrastructure.pdf.pymupdf import (
     PyMuPdfNormativePdfExtractor,
+)
+from pdrd_knowledge_service.infrastructure.pdf.technical_assignment import (
+    PyMuPdfTechnicalAssignmentProcessor,
 )
 from pdrd_knowledge_service.infrastructure.storage.filesystem import (
     LocalFilesystemNormativeDocumentStorage,
@@ -62,6 +70,9 @@ async def execute_normative_indexing(
     )
 
     embedding_provider = HttpTextEmbeddingProvider(
+        runtime=build_embedding_runtime(
+            settings, engine, stage="normative_indexing", document_id=str(document_id)
+        ),
         base_url=settings.embedding.base_url,
         request_timeout_seconds=(settings.embedding.request_timeout_seconds),
         connect_timeout_seconds=(settings.embedding.connect_timeout_seconds),
@@ -69,6 +80,9 @@ async def execute_normative_indexing(
     )
 
     use_case = IndexNormativeDocument(
+        atomic_requirements=NormativeRequirementCatalog(
+            unit_of_work_factory, policy=settings.normative_requirements.policy()
+        ),
         unit_of_work_factory=unit_of_work_factory,
         section_locks=PostgresCatalogSectionLocks(engine),
         storage=LocalFilesystemNormativeDocumentStorage(
@@ -99,5 +113,44 @@ async def execute_normative_indexing(
             document_id=document_id,
         )
 
+    finally:
+        await engine.dispose()
+
+
+async def execute_normative_requirements_indexing(
+    *, document_id: UUID, generation_id: str
+) -> dict:
+    """Запускает отдельную задачу того же worker без embedding и векторных мутаций."""
+    settings = get_settings()
+    engine = build_async_engine(settings.database)
+    factory = partial(
+        SqlAlchemyNormativeCatalogUnitOfWork, build_session_factory(engine)
+    )
+    try:
+        return await BuildNormativeRequirements(
+            unit_of_work_factory=factory,
+            batch_size=settings.normative_requirements.batch_size,
+            storage=LocalFilesystemNormativeDocumentStorage(
+                root_path=settings.storage.root_path
+            ),
+            pdf_extractor=PyMuPdfNormativePdfExtractor(
+                ocr_processor=PyMuPdfTechnicalAssignmentProcessor(
+                    ocr_executable=settings.technical_assignment.ocr_executable,
+                    ocr_language=settings.technical_assignment.ocr_language,
+                    ocr_timeout_seconds=min(
+                        settings.technical_assignment.ocr_timeout_seconds,
+                        settings.normative_requirements.stale_seconds
+                        / (2 * max(1, settings.normative_requirements.max_ocr_pages)),
+                    ),
+                ),
+                max_ocr_pages=settings.normative_requirements.max_ocr_pages,
+            ),
+            section_locks=PostgresCatalogSectionLocks(engine),
+            policy=settings.normative_requirements.policy(),
+            office_converter=LibreOfficeNormativeOfficeToPdfConverter(
+                executable=settings.office_conversion.executable,
+                timeout_seconds=settings.office_conversion.timeout_seconds,
+            ),
+        ).execute(document_id=document_id, generation_id=generation_id)
     finally:
         await engine.dispose()
