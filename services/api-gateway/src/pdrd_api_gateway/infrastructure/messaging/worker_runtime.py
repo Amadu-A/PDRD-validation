@@ -71,6 +71,7 @@ async def execute_analysis_job(
 
     orchestrator = N8nAnalysisOrchestrator(
         settings=settings.orchestration,
+        analysis_url=settings.analysis_service.base_url,
     )
 
     project_context_cleaner = KnowledgeProjectContextCleaner(

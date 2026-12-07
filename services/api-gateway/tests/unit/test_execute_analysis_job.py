@@ -24,6 +24,7 @@ from pdrd_api_gateway.application.use_cases.execute_analysis_job import (
 from pdrd_api_gateway.domain.analysis_job import (
     AnalysisJob,
     AnalysisJobStatus,
+    AnalysisVlmFailure,
     utc_now,
 )
 from pdrd_api_gateway.domain.analysis_submission import (
@@ -363,6 +364,53 @@ async def test_transient_failure_returns_job_to_queue() -> None:
     assert state[job.id].status is AnalysisJobStatus.QUEUED
     assert state[job.id].attempt_count == 1
     assert state[job.id].error_code == "analysis_transient_failure"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider_reason", "workflow_error", "expected_error", "status"),
+    [
+        (
+            AnalysisVlmFailure.STRUCTURED_OUTPUT,
+            AnalysisOrchestrationTransientError("HTTP 502"),
+            AnalysisExecutionError,
+            AnalysisJobStatus.FAILED,
+        ),
+        (
+            AnalysisVlmFailure.OVERLOADED,
+            AnalysisOrchestrationError("HTTP 500"),
+            AnalysisTransientExecutionError,
+            AnalysisJobStatus.QUEUED,
+        ),
+    ],
+)
+async def test_vlm_reason_controls_workflow_retry(
+    provider_reason, workflow_error, expected_error, status
+) -> None:
+    """Сбой HTTP-обёртки подчиняется сохранённой причине отказа модели."""
+    artifacts = build_submission()
+    job = AnalysisJob.create(document_id=artifacts.submission.document_id)
+    job.mark_queued()
+    orchestrator = FakeOrchestrator(
+        error=workflow_error,
+        on_execute=lambda: job.record_vlm_failure(provider_reason, 2),
+    )
+    use_case = build_use_case(
+        state={job.id: job},
+        artifact_store=FakeArtifactStore(request=artifacts),
+        orchestrator=orchestrator,
+    )
+
+    with pytest.raises(expected_error):
+        await use_case.execute(job_id=job.id, allow_retry=True, redelivered=False)
+
+    assert job.status is status
+    assert orchestrator.calls == 1
+    if status is AnalysisJobStatus.FAILED:
+        assert job.error_code == "vlm_unsupported_structured_output"
+        assert job.error_message == (
+            "Страница PDF 2. Провайдер не поддерживает ограничения структурированного ответа."
+        )
 
 
 @pytest.mark.asyncio

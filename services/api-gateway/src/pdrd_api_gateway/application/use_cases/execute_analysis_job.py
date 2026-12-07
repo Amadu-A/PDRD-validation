@@ -18,6 +18,7 @@ from pdrd_api_gateway.application.ports.artifacts import (
 )
 from pdrd_api_gateway.application.ports.document_context import DocumentContextLifecycle
 from pdrd_api_gateway.application.ports.orchestration import (
+    AnalysisOrchestrationError,
     AnalysisOrchestrationTransientError,
     AnalysisOrchestrator,
 )
@@ -215,30 +216,33 @@ class ExecuteAnalysisJob:
                 f"{self.max_runtime_seconds} секунд.",
             ) from error
 
-        except AnalysisOrchestrationTransientError as error:
+        except AnalysisOrchestrationError as error:
+            transport_retry = isinstance(error, AnalysisOrchestrationTransientError)
             if self._can_retry(
                 job=job,
                 allow_retry=allow_retry,
+            ) and await self._mark_requeued(
+                job_id=job_id,
+                error=error,
+                require_retryable_vlm=not transport_retry,
             ):
-                await self._mark_requeued(
-                    job_id=job_id,
-                    error=error,
-                )
-
                 raise AnalysisTransientExecutionError(
-                    "Transient orchestration error допускает controlled retry: "
+                    "Временный сбой анализа допускает повтор: "
                     f"{type(error).__name__}: {error}",
                 ) from error
 
             await self._mark_failed(
                 job_id=job_id,
                 error=error,
-                error_code="analysis_transient_retry_exhausted",
+                error_code=(
+                    "analysis_transient_retry_exhausted"
+                    if transport_retry
+                    else "analysis_execution_failed"
+                ),
             )
 
             raise AnalysisExecutionError(
-                "Transient orchestration error не может быть повторена "
-                "в оставшемся deadline budget.",
+                f"Не удалось выполнить analysis job {job_id}: {error}",
             ) from error
 
         except Exception as error:
@@ -565,7 +569,8 @@ class ExecuteAnalysisJob:
         *,
         job_id: UUID,
         error: Exception,
-    ) -> None:
+        require_retryable_vlm: bool,
+    ) -> bool:
         """Возвращает transient failure в queued перед Celery retry."""
         async with self.unit_of_work_factory() as unit_of_work:
             job = await unit_of_work.analysis_jobs.get_for_update(
@@ -573,15 +578,19 @@ class ExecuteAnalysisJob:
             )
 
             if job is None:
-                return
+                return False
 
             if job.status is AnalysisJobStatus.CANCELLED:
                 raise AnalysisJobCancelledError(
                     f"Analysis job {job_id} был отменён.",
                 )
 
-            if job.status is not AnalysisJobStatus.PROCESSING:
-                return
+            if (
+                job.status is not AnalysisJobStatus.PROCESSING
+                or job.vlm_failure_retryable is False
+                or (require_retryable_vlm and job.vlm_failure_retryable is not True)
+            ):
+                return False
 
             job.mark_requeued(
                 error_code="analysis_transient_failure",
@@ -593,6 +602,7 @@ class ExecuteAnalysisJob:
             )
 
             await unit_of_work.commit()
+            return True
 
     async def _mark_failed(
         self,

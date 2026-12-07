@@ -9,6 +9,7 @@ import logging
 import os
 import tempfile
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,10 @@ from pdrd_analysis_service.application.performance import observe_vision_call
 from pdrd_analysis_service.application.ports.vision_model import (
     StructuredVisionModel,
 )
-from pdrd_analysis_service.application.prompt_catalog import base_text, instruction
+from pdrd_analysis_service.application.prompt_catalog import (
+    instruction,
+    prompt_snapshot_digest,
+)
 from pdrd_analysis_service.application.vision_execution import current_vision_execution
 from pdrd_analysis_service.domain.analysis import (
     GenerationMetrics,
@@ -30,7 +34,7 @@ logger = logging.getLogger(
 
 _CACHE_RECORD_VERSION = 1
 
-_CACHE_KEY_VERSION = 1
+_CACHE_KEY_VERSION = 2
 
 _CACHE_PRUNE_INTERVAL_SECONDS = 3600.0
 
@@ -56,6 +60,7 @@ class CachedStructuredVisionModel:
         namespace: str,
         ttl_seconds: int,
         enabled: bool,
+        runtime_identity: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
         """Сохраняет delegate и параметры project-local cache."""
         self._delegate = delegate
@@ -69,6 +74,7 @@ class CachedStructuredVisionModel:
         self._ttl_seconds = ttl_seconds
 
         self._enabled = enabled
+        self._runtime_identity = runtime_identity
 
         self._single_flights: dict[
             str,
@@ -96,7 +102,14 @@ class CachedStructuredVisionModel:
         execution = current_vision_execution.get()
         if execution is not None:
             await execution.checkpoint()
-        if not self._enabled:
+        identity = (
+            await self._runtime_identity()
+            if self._enabled and self._runtime_identity
+            else None
+        )
+        if not self._enabled or (
+            self._runtime_identity is not None and identity is None
+        ):
             return await self._delegate.generate_json(
                 prompt=prompt,
                 schema=schema,
@@ -117,6 +130,7 @@ class CachedStructuredVisionModel:
             seed=seed,
             stage=stage,
             image_bytes=image_bytes,
+            runtime_identity=identity,
         )
 
         cached_payload = await self._load(
@@ -142,9 +156,12 @@ class CachedStructuredVisionModel:
 
         try:
             async with single_flight.lock:
-                cached_payload = await self._load(
-                    cache_key,
-                    stage=stage,
+                unchanged = (
+                    self._runtime_identity is None
+                    or await self._runtime_identity() == identity
+                )
+                cached_payload = (
+                    await self._load(cache_key, stage=stage) if unchanged else None
                 )
 
                 if cached_payload is not None:
@@ -174,11 +191,11 @@ class CachedStructuredVisionModel:
                     image_bytes=image_bytes,
                 )
 
-                await self._save(
-                    cache_key,
-                    payload=result.payload,
-                    stage=stage,
-                )
+                if unchanged and (
+                    self._runtime_identity is None
+                    or await self._runtime_identity() == identity
+                ):
+                    await self._save(cache_key, payload=result.payload, stage=stage)
 
                 return result
 
@@ -203,6 +220,7 @@ class CachedStructuredVisionModel:
         seed: int,
         stage: str,
         image_bytes: bytes | None,
+        runtime_identity: str | None = None,
     ) -> str:
         """Строит exact-request identity без сохранения raw image в metadata."""
         image_sha256 = (
@@ -217,16 +235,16 @@ class CachedStructuredVisionModel:
             "cache_key_version": (_CACHE_KEY_VERSION),
             "namespace": self._namespace,
             "provider_identity": (self._provider_identity),
+            "runtime_identity": runtime_identity,
             "stage": stage,
             "seed": seed,
             "num_predict": num_predict,
             "prompt": prompt,
             "schema": schema,
             "image_sha256": image_sha256,
+            "snapshot_digest": prompt_snapshot_digest(),
+            "retry_instruction": instruction("system.retry"),
         }
-        retry_text = instruction("system.retry")
-        if retry_text != base_text("system.retry"):
-            identity["retry_instruction"] = retry_text
 
         canonical = json.dumps(
             identity,

@@ -11,12 +11,81 @@ from pdrd_analysis_service.application.ports.vision_model import (
     VisionModelOutputBudgetError,
 )
 from pdrd_analysis_service.application.use_cases.normative import CheckPageAgainstNorms
-from pdrd_analysis_service.domain.analysis import GenerationMetrics, GenerationResult
+from pdrd_analysis_service.domain.analysis import (
+    GenerationMetrics,
+    GenerationResult,
+    NormativeSource,
+)
+
+from .test_analysis_use_cases import page_facts
 
 
 def metrics(*, reason="stop", budget=14000):
     """Метрики модели для детерминированной проверки планировщика."""
     return GenerationMetrics(1, reason, budget, 10, 0, 100, 100, 300, 0)
+
+
+async def test_context_overflow_replans_sources_without_discarding_earlier_candidates():
+    """Уменьшение пакета сохраняет страницы, исходные фрагменты и конкретные области."""
+    calls = []
+    sources = tuple(
+        NormativeSource(
+            source_id=f"N{i}",
+            point_id=f"point{i}",
+            score=0.9,
+            document_id=f"DOC{i}",
+            section_id="S",
+            source_sha256="sha",
+            source_file=f"Норма {i}.pdf",
+            source_path=None,
+            page=i,
+            chunk_index=0,
+            text=f"Полный фрагмент {i}",
+        )
+        for i in range(1, 5)
+    )
+
+    async def generate(**request):
+        """Имитирует недостаток контекста только на совокупной группе N."""
+        source_ids = request["schema"]["properties"]["violations"]["items"][
+            "properties"
+        ]["normative_source_ids"]["items"]["enum"]
+        calls.append(source_ids)
+        if len(source_ids) == 4:
+            raise VisionModelError(
+                "Контекст",
+                status_code=400,
+                reason_code="context_length_exceeded",
+                metrics=metrics(reason="context"),
+            )
+        rows = []
+        for source_id in source_ids:
+            index = int(source_id[1:])
+            assert f"Полный фрагмент {index}" in request["prompt"]
+            rows.append(
+                {
+                    **candidate(index),
+                    "normative_source_ids": [source_id],
+                    "technical_assignment_source_ids": [],
+                    "user_package_source_ids": [],
+                    "document_context_source_ids": [],
+                }
+            )
+        return GenerationResult({"violations": rows}, metrics())
+
+    provider = SimpleNamespace(generate_json=generate)
+    _, findings, profile = await CheckPageAgainstNorms(
+        provider, 14000, 500, 700
+    ).execute(
+        page_number=2,
+        extracted_text="Лист 2",
+        page_facts=page_facts(),
+        normative_sources=sources,
+        image_bytes=b"image",
+    )
+    assert calls == [["N1", "N2", "N3", "N4"], ["N1", "N2"], ["N3", "N4"]]
+    assert len(findings) == 4 and all(finding.visual_regions for finding in findings)
+    assert profile.total_duration_ms == 30
 
 
 def candidate(index):

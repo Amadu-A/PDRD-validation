@@ -2,10 +2,14 @@
 
 """Коды отказов shared-vlm и Retry-After без раскрытия исходных документов."""
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 from pdrd_analysis_service.application.ports.vision_model import VisionModelError
-from pdrd_analysis_service.infrastructure.vllm import VllmStructuredVisionModel
+from pdrd_analysis_service.infrastructure.vllm_diagnostics import provider_failure
+from pdrd_analysis_service.infrastructure.vllm_runtime import RuntimeProfile
 
 from .test_vllm_adapter import (
     FakeAsyncClient,
@@ -90,5 +94,87 @@ def test_provider_message_is_not_used_as_unbounded_error_code():
         httpx.Response(503, text="<html>proxy</html>"),
         httpx.Response(503, json={"error": {"code": "текст проекта"}}),
     ]:
-        code, wait, identity = VllmStructuredVisionModel._provider_failure(response)
-        assert code == "" and wait == 0 and identity == ""
+        result = provider_failure(response)
+        assert result.code == "" and result.retry_after == 0 and result.request_id == ""
+
+
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        (
+            "No compatible structured output backend was found. XGrammar rejected the constraint.",
+            "unsupported_structured_output",
+        ),
+        ("Failed to transform json schema into a grammar", "invalid_json_schema"),
+        ("Unsupported generation parameter temperature", "unsupported_parameter"),
+        (
+            "This model's maximum context length is 32768 tokens.",
+            "context_length_exceeded",
+        ),
+        ("unrecognized detail", "provider_invalid_request"),
+    ],
+)
+async def test_numeric_rejection_has_safe_diagnostics_without_retry(
+    monkeypatch, caplog, message, reason
+):
+    """Числовой код не скрывает известную причину, а проектный текст не попадает в журнал."""
+    _install_fake_client(monkeypatch)
+    FakeAsyncClient.post_responses = [
+        httpx.Response(
+            400,
+            request=httpx.Request("POST", "http://test"),
+            json={
+                "error": {
+                    "code": 400,
+                    "type": "BadRequestError",
+                    "message": message + " ЛИЧНЫЙ-ТЕКСТ",
+                }
+            },
+            headers={"X-Request-Id": "trace-123"},
+        )
+    ]
+    with pytest.raises(VisionModelError) as caught:
+        await _model(max_attempts=3).generate_json(
+            prompt="СЕКРЕТНЫЙ ПРОМПТ",
+            schema={"type": "object"},
+            num_predict=128,
+            seed=2,
+            stage="normative_check:2:probe1",
+            image_bytes=b"untrusted-image",
+        )
+    assert caught.value.reason_code == reason and caught.value.request_id == "trace-123"
+    assert caught.value.error_code == "400" and not caught.value.retryable
+    assert len(FakeAsyncClient.requests) == 1
+    assert f'"reason_code":"{reason}"' in caplog.text
+    assert '"page":2' in caplog.text and '"probe":1' in caplog.text
+    assert '"prompt_digest":' in caplog.text and '"schema_digest":' in caplog.text
+    assert all(
+        value not in caplog.text + str(caught.value)
+        for value in ("ЛИЧНЫЙ-ТЕКСТ", "СЕКРЕТНЫЙ ПРОМПТ", "untrusted-image")
+    )
+
+
+async def test_context_preflight_counts_template_image_and_output_reserve(monkeypatch):
+    """Точный provider input плюс выходной резерв проверяются до генерации."""
+    _install_fake_client(monkeypatch)
+    model = _model()
+    runtime = SimpleNamespace(
+        profile=AsyncMock(return_value=RuntimeProfile("model", 100, "rev")),
+        tokenize=AsyncMock(return_value=80),
+    )
+    model._runtime = runtime
+    with pytest.raises(VisionModelError) as caught:
+        await model.generate_json(
+            prompt="Лист",
+            schema={"type": "object"},
+            num_predict=30,
+            seed=1,
+            stage="check",
+            image_bytes=b"picture",
+        )
+    assert caught.value.reason_code == "context_length_exceeded"
+    assert caught.value.metrics.prompt_eval_count == 80
+    sent = runtime.tokenize.await_args.args[0]
+    assert sent["messages"][0]["content"][1]["type"] == "image_url"
+    assert sent["chat_template_kwargs"] == {"enable_thinking": False}
+    assert not FakeAsyncClient.requests

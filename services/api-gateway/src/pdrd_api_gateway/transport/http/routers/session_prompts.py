@@ -211,16 +211,17 @@ async def internal_snapshot(document_id: UUID, request: Request):
             saved = temporary["preflight_token"], temporary["preflight_snapshot"]
     if saved is None or (not equipment and not compare_digest(token, saved[0])):
         raise HTTPException(404, "Снимок не найден.")
-    entries = read_snapshot(saved[1])["entries"]
+    snapshot = read_snapshot(saved[1])
     return JSONResponse(
         {
+            "digest": snapshot["digest"],
             "texts": {
                 key: row["text"]
-                for key, row in entries.items()
+                for key, row in snapshot["entries"].items()
                 if not equipment
                 or key.startswith("equipment.")
                 or key == "system.retry"
-            }
+            },
         },
         headers={"Cache-Control": "no-store"},
     )

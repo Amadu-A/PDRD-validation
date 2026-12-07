@@ -181,7 +181,11 @@ def test_vllm_adapter_has_no_project_gpu_or_model_lifecycle() -> None:
 
     assert '"type": "json_schema"' in source
 
-    assert '"enable_thinking": False' in source
+    assert '"enable_thinking": self._enable_thinking' in source
+    assert _env_value("ANALYSIS_SERVICE_VLM__SEND_THINKING_SETTING") == "true"
+    assert _env_value("ANALYSIS_SERVICE_VLM__ENABLE_THINKING") == "false"
+    assert VllmSettings().send_thinking_setting is True
+    assert VllmSettings().enable_thinking is False
 
 
 def test_analysis_app_has_no_request_scoped_model_residency_middleware() -> None:

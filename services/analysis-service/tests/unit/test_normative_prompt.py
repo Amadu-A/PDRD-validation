@@ -2,6 +2,9 @@
 
 """Unit tests managed normative system prompt."""
 
+import re
+
+from pdrd_analysis_service.application.json_schemas import build_normative_check_schema
 from pdrd_analysis_service.application.prompts import (
     LEGACY_SECTION_SYSTEM_PROMPT,
     NORMATIVE_SUPER_SYSTEM_PROMPT,
@@ -12,9 +15,39 @@ from pdrd_analysis_service.domain.analysis import (
     NormativeSource,
     PageFacts,
 )
+from pdrd_analysis_service.domain.visual_specification import visual_rows_schema
 from pdrd_analysis_service.transport.http.schemas import (
     NormativeSourcePayload,
 )
+
+
+def test_pattern_transport_retains_strict_formats_and_original_eighty_character_limit():
+    """Поддерживаемый grammar сохраняет формат, пустые источники и длину ID."""
+    properties = build_normative_check_schema(source_ids=("N1",), max_issues=10)[
+        "properties"
+    ]["violations"]["items"]["properties"]
+    hypothesis = properties["hypothesis_ids"]["items"]
+    assert "maxLength" not in hypothesis
+    assert re.fullmatch(hypothesis["pattern"], "engineering-" + "1" * 68)
+    for value in ("engineering-" + "1" * 69, "engineering-01", "N1"):
+        assert not re.fullmatch(hypothesis["pattern"], value)
+    assert properties["technical_assignment_source_ids"]["maxItems"] == 0
+    system = visual_rows_schema()["items"]["properties"]["system"]
+    assert "maxLength" not in system
+    for letters in range(1, 4):
+        prefix = "В" * letters
+        for digits in range(1, 82):
+            for after_dash in (0, 1, 2, 35, 79):
+                value = (
+                    prefix
+                    + "1" * digits
+                    + ("-" + "1" * after_dash if after_dash else "")
+                )
+                assert bool(re.fullmatch(system["pattern"], value)) == (
+                    len(value) <= 80
+                )
+    assert re.fullmatch(system["pattern"], "")
+    assert not re.fullmatch(system["pattern"], "В1-2-3")
 
 
 def test_document_context_deduplicates_only_identical_text_without_losing_evidence():
