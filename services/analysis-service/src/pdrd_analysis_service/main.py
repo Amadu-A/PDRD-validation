@@ -47,7 +47,11 @@ def create_app(
     )
 
     application.state.container = application_container
-    mount_prompt_snapshots(application, settings.prompt_gateway_url)
+    mount_prompt_snapshots(
+        application,
+        settings.prompt_gateway_url,
+        getattr(application_container, "vlm_runtime", None),
+    )
 
     @application.exception_handler(AnalysisCancelledError)
     async def cancelled_response(

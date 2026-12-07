@@ -19,7 +19,7 @@ from fastapi import (
     HTTPException,
     status,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from pdrd_analysis_service.application.normative_protocol import (
     compact_page_metrics,
@@ -29,7 +29,11 @@ from pdrd_analysis_service.application.performance import stage_profile
 from pdrd_analysis_service.application.ports.normative_protocol import (
     NormativeProtocolUnavailable,
 )
-from pdrd_analysis_service.application.ports.vision_model import VisionModelError
+from pdrd_analysis_service.application.ports.vision_model import (
+    VisionModelError,
+    VisionModelOutputBudgetError,
+)
+from pdrd_analysis_service.application.prompt_catalog import prompt_snapshot_digest
 from pdrd_analysis_service.application.stage_transport import (
     STAGE_RESPONSE_BYTES,
     archive_stage_items,
@@ -94,6 +98,12 @@ _UNDERSTANDING_STAGE = "understanding_sheet"
 _TECHNICAL_ASSIGNMENT_STAGE = "checking_technical_assignment"
 _CHECKING_STAGE = "checking_requirements"
 _FINALIZATION_STAGE = "finalizing_findings"
+
+
+def _provider_error(error: Exception) -> VisionModelError | None:
+    """Читает исходный отказ для старых и новых HTTP-форматов этапа."""
+    provider = error if isinstance(error, VisionModelError) else error.__cause__
+    return provider if isinstance(provider, VisionModelError) else None
 
 
 def _validate_stage_size(
@@ -166,6 +176,7 @@ async def _run_stage_items[ItemT, ResultT](
         [ItemT],
         Awaitable[ResultT],
     ],
+    continue_on_page_failure: bool = False,
 ) -> list[ResultT] | None:
     """Выполняет stage bounded-concurrently, сохраняя исходный порядок.
 
@@ -194,6 +205,7 @@ async def _run_stage_items[ItemT, ResultT](
     state_lock = asyncio.Lock()
 
     first_error: Exception | None = None
+    first_error_page = 0
 
     cancelled_before: int | None = None
 
@@ -265,11 +277,9 @@ async def _run_stage_items[ItemT, ResultT](
                     )
                 return result
             except (HTTPException, VisionModelError) as error:
-                provider = (
-                    error if isinstance(error, VisionModelError) else error.__cause__
-                )
+                provider = _provider_error(error)
                 if (
-                    not isinstance(provider, VisionModelError)
+                    provider is None
                     or not provider.retryable
                     or attempt >= settings.vlm_stage_transient_retries
                 ):
@@ -285,6 +295,7 @@ async def _run_stage_items[ItemT, ResultT](
                     {
                         "status": provider.status_code,
                         "code": provider.error_code,
+                        "reason": provider.reason_code,
                         "metrics": provider.metrics.as_dict()
                         if provider.metrics
                         else None,
@@ -325,7 +336,7 @@ async def _run_stage_items[ItemT, ResultT](
         raise RuntimeError("Не выполнена ни одна попытка страницы.")
 
     async def worker() -> None:
-        nonlocal first_error
+        nonlocal first_error, first_error_page
         nonlocal cancelled_before
 
         while True:
@@ -369,16 +380,37 @@ async def _run_stage_items[ItemT, ResultT](
                 raise
 
             except Exception as error:
+                provider = _provider_error(error)
+                page = getattr(item, "page_number", current)
+                independent_failure = (
+                    continue_on_page_failure
+                    and provider is not None
+                    and (
+                        isinstance(provider, VisionModelOutputBudgetError)
+                        or provider.reason_code
+                        in {"context_length_exceeded", "multimodal_input_error"}
+                    )
+                )
                 async with state_lock:
                     if first_error is None or (
                         _is_cancellation_error(first_error)
                         and not _is_cancellation_error(error)
                     ):
                         first_error = error
+                        first_error_page = page
 
-                    stop_event.set()
+                    if not independent_failure:
+                        stop_event.set()
 
-                return
+                if not independent_failure:
+                    return
+                logger.warning(
+                    "check_norms_page_incomplete document_id=%s page=%s reason=%s",
+                    document_id,
+                    page,
+                    provider.reason_code or "output_budget_exhausted",
+                )
+                continue
 
             results[index] = result
 
@@ -402,6 +434,20 @@ async def _run_stage_items[ItemT, ResultT](
     if first_error is not None:
         if _is_cancellation_error(first_error):
             return None
+        provider = _provider_error(first_error)
+        reporter = getattr(container.analysis_progress_probe, "report_failure", None)
+        if reporter is not None and provider is not None:
+            reason = provider.reason_code or (
+                "output_budget_exhausted"
+                if isinstance(provider, VisionModelOutputBudgetError)
+                else "provider_unknown_error"
+            )
+            await reporter(
+                document_id=document_id,
+                stage=stage,
+                reason=reason,
+                page=first_error_page,
+            )
         raise first_error
 
     if cancelled_before is not None:
@@ -648,6 +694,18 @@ async def check_norms_stage(
         except AnalysisCancelledError:
             return CheckNormsStageResponse(items=[], cancelled=True)
 
+    checkpoints = getattr(container, "normative_checkpoints", None)
+    runtime = getattr(container, "vlm_runtime", None)
+    snapshot = prompt_snapshot_digest()
+    checkpoint_settings = (
+        (
+            container.settings.pipeline.model_dump_json(),
+            container.settings.vlm.model_dump_json(exclude={"cache"}),
+        )
+        if checkpoints and snapshot
+        else None
+    )
+
     async def process(
         item: CheckNormsRequest,
     ) -> CheckNormsResponse:
@@ -668,13 +726,42 @@ async def check_norms_stage(
                     },
                 )
 
-        return await check_norms_controlled(
+        key = None
+        identity = (
+            await runtime.cache_identity() if checkpoint_settings and runtime else None
+        )
+        if identity is not None:
+            key = checkpoints.key(
+                str(request.document_id),
+                snapshot,
+                identity,
+                *checkpoint_settings,
+                item.model_dump_json(),
+            )
+            cached = await checkpoints.load(key)
+            if cached is not None:
+                try:
+                    restored = CheckNormsResponse.model_validate_json(cached)
+                except ValidationError:
+                    logger.warning(
+                        "normative_checkpoint_invalid document_id=%s page=%s",
+                        request.document_id,
+                        item.page_number,
+                    )
+                else:
+                    restored.metrics["page_checkpoint_reused"] = True
+                    return restored
+
+        result = await check_norms_controlled(
             request=item,
             container=container,
             check_cancellation=check_cancellation
             if container.analysis_progress_probe is not None
             else None,
         )
+        if key is not None and await runtime.cache_identity() == identity:
+            await checkpoints.save(key, result.model_dump_json())
+        return result
 
     responses = await _run_stage_items(
         container=container,
@@ -682,6 +769,7 @@ async def check_norms_stage(
         stage=_CHECKING_STAGE,
         items=request.items,
         process=process,
+        continue_on_page_failure=True,
     )
 
     if responses is None:

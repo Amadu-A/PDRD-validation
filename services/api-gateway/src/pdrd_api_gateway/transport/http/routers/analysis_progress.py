@@ -35,6 +35,7 @@ from pdrd_api_gateway.domain.analysis_job import (
     AnalysisJob,
     AnalysisJobStatus,
     AnalysisProgressStage,
+    AnalysisVlmFailure,
 )
 from pdrd_api_gateway.transport.http.dependencies import (
     get_container,
@@ -54,6 +55,13 @@ class GpuProgressPayload(BaseModel):
     running: int = Field(ge=0)
 
 
+class VlmFailurePayload(BaseModel):
+    """Контракт между Analysis и Gateway с закрытым перечнем причин."""
+
+    reason: AnalysisVlmFailure
+    page: int = Field(ge=1)
+
+
 class AnalysisProgressUpdateRequest(
     BaseModel,
 ):
@@ -65,6 +73,7 @@ class AnalysisProgressUpdateRequest(
 
     stage: AnalysisProgressStage
     gpu: GpuProgressPayload | None = None
+    vlm_failure: VlmFailurePayload | None = None
 
 
 class AnalysisProgressUpdateResponse(
@@ -275,6 +284,11 @@ async def update_analysis_progress(
             document_id=document_id,
             stage=request.stage,
             **({"gpu": request.gpu.model_dump()} if request.gpu is not None else {}),
+            **(
+                {"vlm_failure": (request.vlm_failure.reason, request.vlm_failure.page)}
+                if request.vlm_failure is not None
+                else {}
+            ),
         )
 
     except AnalysisProgressJobNotFoundError as error:

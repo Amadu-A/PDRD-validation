@@ -164,6 +164,90 @@ async def test_independent_atomic_check_keeps_all_31_pages_without_model_finding
     )  # Один корпус на документ, а не по одному запросу на каждый лист.
 
 
+async def test_check_norms_keeps_completed_pages_and_replays_only_failed_page(tmp_path):
+    """Отклонённый лист не скрывает полезную работу соседних листов и не даёт completed."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pdrd_analysis_service.application.ports.vision_model import VisionModelError
+    from pdrd_analysis_service.application.prompt_catalog import (
+        catalog,
+        use_prompt_snapshot,
+    )
+    from pdrd_analysis_service.infrastructure.normative_checkpoints import (
+        NormativeCheckpoints,
+    )
+
+    from ..unit.test_analysis_use_cases import page_facts
+
+    calls = []
+
+    async def generate(**kwargs):
+        """Первый probe листа 2 исчерпывает окно, общий runtime исправен."""
+        page = int(kwargs["stage"].split(":")[1])
+        calls.append(page)
+        if page == 2 and calls.count(2) == 1:
+            raise VisionModelError(
+                "Контекст листа слишком велик.",
+                status_code=400,
+                reason_code="context_length_exceeded",
+            )
+        return GenerationResult(
+            {"summary": f"Проверен лист {page}", "violations": []},
+            GenerationMetrics(1, "stop", 4000, 1, 0, 10, 8, 50, 0),
+        )
+
+    app = _build_app(
+        model=SimpleNamespace(generate_json=generate),
+        progress_probe=RecordingProgressProbe(),
+        concurrency=1,
+    )
+    app.state.container = replace(
+        app.state.container,
+        normative_checkpoints=NormativeCheckpoints(tmp_path, 3600),
+        vlm_runtime=SimpleNamespace(
+            cache_identity=AsyncMock(return_value="first-runtime")
+        ),
+    )
+    payload = {
+        "document_id": str(uuid4()),
+        "items": [
+            {
+                "page_number": number,
+                "extracted_text": f"Лист {number}",
+                "page_facts": asdict(page_facts()),
+                "normative_sources": [],
+                "image_base64": _image(),
+            }
+            for number in range(1, 4)
+        ],
+    }
+    path = "/internal/v1/stages/check-norms"
+    texts = {row["id"]: row["base_text"] for row in catalog()}
+    with use_prompt_snapshot(texts):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://analysis.test"
+        ) as client:
+            failed = await client.post(path, json=payload)
+            assert failed.status_code == 502 and calls == [1, 2, 3]
+            assert len(list(tmp_path.rglob("*.json"))) == 2
+            recovered = await client.post(path, json=payload)
+            assert recovered.status_code == 200 and calls == [1, 2, 3, 2]
+            items = recovered.json()["items"]
+            assert [item["result"]["summary"] for item in items] == [
+                "Проверен лист 1",
+                "Проверен лист 2",
+                "Проверен лист 3",
+            ]
+            assert [
+                bool(item["result"]["metrics"].get("page_checkpoint_reused"))
+                for item in items
+            ] == [True, False, True]
+            app.state.container.vlm_runtime.cache_identity.return_value = "new-runtime"
+            assert (await client.post(path, json=payload)).status_code == 200
+            assert calls[-3:] == [1, 2, 3]
+
+
 class ConcurrentPageVisionModel:
     """Fake VLM с наблюдаемой конкурентностью."""
 

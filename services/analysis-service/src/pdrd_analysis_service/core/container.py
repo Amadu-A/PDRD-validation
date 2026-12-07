@@ -41,6 +41,9 @@ from pdrd_analysis_service.infrastructure.analysis_progress import (
     HttpAnalysisProgressProbe,
 )
 from pdrd_analysis_service.infrastructure.image_cropper import PilImageCropper
+from pdrd_analysis_service.infrastructure.normative_checkpoints import (
+    NormativeCheckpoints,
+)
 from pdrd_analysis_service.infrastructure.normative_protocol import (
     HttpNormativeProtocolWriter,
 )
@@ -53,6 +56,7 @@ from pdrd_analysis_service.infrastructure.vllm import (
 from pdrd_analysis_service.infrastructure.vllm_cache import (
     CachedStructuredVisionModel,
 )
+from pdrd_analysis_service.infrastructure.vllm_runtime import VllmRuntime
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,11 +89,23 @@ class ApplicationContainer:
     extract_equipment_vision: ExtractEquipmentVision | None = None
     independent_normative_review: IndependentNormativeReview | None = None
     normative_protocol_writer: NormativeProtocolWriter | None = None
+    vlm_runtime: VllmRuntime | None = None
+    normative_checkpoints: NormativeCheckpoints | None = None
 
 
 def build_container() -> ApplicationContainer:
     """Собирает concrete runtime dependencies."""
     settings = get_settings()
+    thinking = (
+        settings.vlm.enable_thinking if settings.vlm.send_thinking_setting else None
+    )
+    runtime = VllmRuntime(
+        settings.vlm.base_url,
+        settings.vlm.model,
+        settings.vlm.runtime_namespace,
+        settings.vlm.health_timeout_seconds,
+        request_profile=f"{thinking}|{settings.vlm.max_retry_num_predict}",
+    )
 
     shared_vlm = VllmStructuredVisionModel(
         base_url=settings.vlm.base_url,
@@ -100,6 +116,8 @@ def build_container() -> ApplicationContainer:
         max_attempts=(settings.vlm.max_attempts),
         retry_backoff_seconds=(settings.vlm.retry_backoff_seconds),
         max_retry_num_predict=(settings.vlm.max_retry_num_predict),
+        runtime=runtime,
+        enable_thinking=thinking,
     )
 
     vision_model = CachedStructuredVisionModel(
@@ -108,11 +126,15 @@ def build_container() -> ApplicationContainer:
             max_concurrent=settings.pipeline.vlm_stage_concurrency,
             token_budget=settings.pipeline.vlm_inflight_token_budget,
         ),
-        provider_identity=(f"{settings.vlm.base_url.rstrip('/')}|{settings.vlm.model}"),
+        provider_identity=(
+            f"{settings.vlm.base_url.rstrip('/')}|{settings.vlm.model}|"
+            f"{thinking}|{settings.vlm.max_retry_num_predict}"
+        ),
         root_path=(settings.vlm.cache.root_path),
         namespace=(settings.vlm.cache.namespace),
         ttl_seconds=(settings.vlm.cache.ttl_seconds),
         enabled=(settings.vlm.cache.enabled),
+        runtime_identity=runtime.cache_identity,
     )
 
     progress_probe = HttpAnalysisProgressProbe(
@@ -123,6 +145,10 @@ def build_container() -> ApplicationContainer:
 
     return ApplicationContainer(
         settings=settings,
+        vlm_runtime=runtime,
+        normative_checkpoints=NormativeCheckpoints(
+            settings.vlm.cache.root_path, settings.vlm.cache.ttl_seconds
+        ),
         normative_protocol_writer=HttpNormativeProtocolWriter(
             settings.progress.base_url
         ),

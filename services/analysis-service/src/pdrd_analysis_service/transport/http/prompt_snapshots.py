@@ -13,15 +13,23 @@ from pdrd_analysis_service.application.prompt_catalog import (
     catalog,
     use_prompt_snapshot,
 )
+from pdrd_analysis_service.infrastructure.vllm_runtime import VllmRuntime
 
 
-def mount_prompt_snapshots(app: FastAPI, gateway_url: str) -> None:
+def mount_prompt_snapshots(
+    app: FastAPI, gateway_url: str, runtime: VllmRuntime | None
+) -> None:
     """Добавляет внутренний каталог и ограниченный HTTP-загрузчик снимков."""
 
     @app.get("/internal/v1/prompt-catalog")
     async def prompt_catalog():
         """Отдаёт только версионированные инструкции из кода."""
         return catalog()
+
+    @app.get("/internal/v1/vlm-runtime")
+    async def vlm_runtime():
+        """Сообщает Gateway fingerprint для внешнего кэша валидации ПЗ."""
+        return {"identity": await runtime.cache_identity() if runtime else None}
 
     @app.middleware("http")
     async def stage_prompt_snapshot(request: Request, call_next):
@@ -53,7 +61,9 @@ def mount_prompt_snapshots(app: FastAPI, gateway_url: str) -> None:
                     f"{gateway_url.rstrip('/')}/internal/v1/prompt-snapshots/{document_id}",
                     headers=headers,
                 )
-            texts = response.raise_for_status().json()["texts"]
+            payload = response.raise_for_status().json()
+            texts = payload["texts"]
+            digest = payload.get("digest")
             if not isinstance(texts, dict) or (
                 (texts or not equipment)
                 and (
@@ -72,5 +82,5 @@ def mount_prompt_snapshots(app: FastAPI, gateway_url: str) -> None:
             )
         if not texts:
             return await call_next(request)
-        with use_prompt_snapshot(texts):
+        with use_prompt_snapshot(texts, digest=digest):
             return await call_next(request)

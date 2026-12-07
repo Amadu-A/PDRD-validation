@@ -398,8 +398,9 @@ def build_normative_check_schema(
                             "maxItems": 3,
                             "items": {
                                 "type": "string",
-                                "pattern": "^engineering-[1-9][0-9]*$",
-                                "maxLength": 80,
+                                # Префикс из 12 символов и до 68 цифр сохраняют
+                                # предел 80 без несовместимого с XGrammar maxLength.
+                                "pattern": "^engineering-[1-9][0-9]{0,67}$",
                             },
                         },
                         "claim_type": {

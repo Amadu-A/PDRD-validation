@@ -1,8 +1,9 @@
 # services/api-gateway/src/pdrd_api_gateway/infrastructure/orchestration/project_context.py
 
-"""HTTP adapter страховочного Project Context cleanup."""
+"""Внутренние HTTP-вызовы для работы с проектным контекстом."""
 
-from uuid import UUID
+import re
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -12,6 +13,21 @@ from pdrd_api_gateway.application.ports.project_context import (
 from pdrd_api_gateway.core.settings import (
     ProjectContextCleanupSettings,
 )
+
+
+async def read_project_context_runtime(analysis_url: str) -> str:
+    """Получает актуальный inference runtime или исключает повторное использование ПЗ."""
+    try:
+        async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
+            response = await client.get(
+                f"{analysis_url.rstrip('/')}/internal/v1/vlm-runtime"
+            )
+            identity = response.raise_for_status().json()["identity"]
+            if isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{64}", identity):
+                return identity
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        pass
+    return uuid4().hex
 
 
 class KnowledgeProjectContextCleaner:

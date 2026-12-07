@@ -115,6 +115,39 @@ _PROGRESS_STAGE_MESSAGES = {
 }
 
 
+class AnalysisVlmFailure(StrEnum):
+    """Безопасные причины провайдера, допустимые в пользовательской карточке."""
+
+    CONTEXT = "context_length_exceeded"
+    STRUCTURED_OUTPUT = "unsupported_structured_output"
+    SCHEMA = "invalid_json_schema"
+    CHAT_TEMPLATE = "chat_template_error"
+    MULTIMODAL = "multimodal_input_error"
+    PARAMETER = "unsupported_parameter"
+    MODEL = "model_not_found"
+    OVERLOADED = "provider_overloaded"
+    UNAVAILABLE = "provider_unavailable"
+    INVALID_REQUEST = "provider_invalid_request"
+    UNKNOWN = "provider_unknown_error"
+    OUTPUT_BUDGET = "output_budget_exhausted"
+
+
+_VLM_FAILURE_MESSAGES = {
+    AnalysisVlmFailure.CONTEXT: "Запрос и резерв ответа превышают контекстное окно модели.",
+    AnalysisVlmFailure.STRUCTURED_OUTPUT: "Провайдер не поддерживает ограничения структурированного ответа.",
+    AnalysisVlmFailure.SCHEMA: "Провайдер отклонил JSON Schema этапа.",
+    AnalysisVlmFailure.CHAT_TEMPLATE: "Провайдер не смог применить шаблон диалога модели.",
+    AnalysisVlmFailure.MULTIMODAL: "Провайдер отклонил изображение или мультимодальный вход.",
+    AnalysisVlmFailure.PARAMETER: "Провайдер отклонил параметр генерации.",
+    AnalysisVlmFailure.MODEL: "Alias модели недоступен у провайдера.",
+    AnalysisVlmFailure.OVERLOADED: "Очередь провайдера переполнена.",
+    AnalysisVlmFailure.UNAVAILABLE: "Провайдер модели временно недоступен.",
+    AnalysisVlmFailure.INVALID_REQUEST: "Провайдер отклонил запрос модели.",
+    AnalysisVlmFailure.UNKNOWN: "Провайдер модели не завершил проверку.",
+    AnalysisVlmFailure.OUTPUT_BUDGET: "Полный ответ модели не поместился в бюджет вывода.",
+}
+
+
 class InvalidAnalysisJobTransitionError(ValueError):
     """Ошибка недопустимого перехода между состояниями задания."""
 
@@ -283,12 +316,30 @@ class AnalysisJob:
 
         if stage is not self.progress_stage:
             self.progress_gpu = {}
+            if self.vlm_failure_retryable is not None:
+                self.error_code = None
+                self.error_message = None
         if gpu is not None:
             self.progress_gpu = dict(gpu)
         self.progress_stage = stage
         self.updated_at = utc_now()
 
         return True
+
+    @property
+    def vlm_failure_retryable(self) -> bool | None:
+        """Отличает подтверждённый отказ VLM от ошибки транспорта n8n."""
+        if not self.error_code or not self.error_code.startswith("vlm_"):
+            return None
+        return self.error_code.removeprefix("vlm_") in {
+            AnalysisVlmFailure.OVERLOADED,
+            AnalysisVlmFailure.UNAVAILABLE,
+        }
+
+    def record_vlm_failure(self, reason: AnalysisVlmFailure, page: int) -> None:
+        """Сохраняет локализованную причину без текста ответа провайдера."""
+        self.error_code = f"vlm_{reason.value}"
+        self.error_message = f"Страница PDF {page}. {_VLM_FAILURE_MESSAGES[reason]}"
 
     def mark_requeued(
         self,
@@ -338,6 +389,11 @@ class AnalysisJob:
             AnalysisJobStatus.FAILED,
         )
 
+        if self.vlm_failure_retryable is not None and error_code in {
+            "analysis_execution_failed",
+            "analysis_transient_retry_exhausted",
+        }:
+            return
         self.error_code = error_code[:128]
         self.error_message = error_message[:2000]
 

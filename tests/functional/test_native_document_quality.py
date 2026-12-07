@@ -63,6 +63,40 @@ def test_nominal_pipe_rounding_is_not_an_error(designation):
     assert not findings(DocumentPage(1, designation, "", ()))
 
 
+@pytest.mark.parametrize(
+    "columns",
+    [
+        "Графическое и текстовое Наименование оборудования\nобозначение",
+        "Условные обозначения\nГрафическое и текстовое обозначение\nНаименование оборудования",
+    ],
+)
+def test_repeated_drawing_legend_is_not_a_repeated_project_paragraph(columns):
+    """Одинаковые легенды на плане и схеме допустимы, повтор абзаца проверяется."""
+    legend = (
+        f"{columns}\n"
+        "ARK Прибор приёмно-контрольный пожарный с шиной связи для подключения извещателей\n"
+        "и UG Резервированный источник питания с аккумуляторными батареями для устройств."
+    )
+    paragraph = (
+        "Для подключения устройств предусмотрено резервное питание от отдельного "
+        "источника с аккумуляторными батареями и непрерывным контролем напряжения "
+        "в цепях питания каждого шкафа оборудования."
+    )
+    result = findings(
+        DocumentPage(1, f"Структурная схема.\n\n{legend}\n\n{paragraph}", "", ()),
+        DocumentPage(2, f"План размещения.\n\n{legend}\n\n{paragraph}", "", ()),
+    )
+
+    repeated = [f for f in result if "повторяется один и тот же фрагмент" in f.comment]
+    assert len(repeated) == 1
+    assert paragraph in repeated[0].evidence
+    assert "Наименование оборудования" not in repeated[0].evidence
+    assert {source.page for source in repeated[0].document_context_basis_sources} == {
+        1,
+        2,
+    }
+
+
 def test_document_part_code_has_both_real_pages_and_native_geometry():
     """Ожидаемый суффикс берётся из комплекта; ссылки не приписываются текущей странице."""
     code = "352/908-2-ИОС5.4"

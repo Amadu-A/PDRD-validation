@@ -24,6 +24,7 @@ from pdrd_analysis_service.application.json_schemas import (
 )
 from pdrd_analysis_service.application.ports.vision_model import (
     StructuredVisionModel,
+    VisionModelError,
     VisionModelOutputBudgetError,
 )
 from pdrd_analysis_service.application.prompt_catalog import base_text, instruction
@@ -327,6 +328,7 @@ class CheckPageAgainstNorms:
         image_bytes: bytes,
         document_context_source_ids: tuple[str, ...] = (),
         check_cancellation: Callable[[], Awaitable[None]] | None = None,
+        observed_candidates: list[dict[str, Any]] | None = None,
     ) -> tuple[str, ViolationCandidateSelection, GenerationMetrics]:
         """Продолжает полные порции; исчерпанный ответ заменяет меньшим заданием."""
         raw_candidates: list[dict[str, Any]] = []
@@ -404,6 +406,8 @@ class CheckPageAgainstNorms:
             )
             before_unique = selection.consolidated_count
             raw_candidates.extend(dict(candidate) for candidate in violations)
+            if observed_candidates is not None:
+                observed_candidates.extend(violations)
             selection = select_violation_candidates(
                 raw_candidates, page_number=page_number
             )
@@ -534,10 +538,6 @@ class CheckPageAgainstNorms:
             user=user_package_sources,
             requirement_plan_enabled=self.requirement_plan_enabled,
         )
-        normative_source_ids = tuple(
-            source.source_id for source in normative_sources if source.source_id
-        )
-
         technical_assignment_source_ids = tuple(
             source.source_id
             for source in technical_assignment_sources
@@ -553,19 +553,6 @@ class CheckPageAgainstNorms:
         }
         document_context_source_ids = tuple(document_context_by_id)
 
-        prompt = build_normative_check_prompt(
-            page_number=page_number,
-            extracted_text=extracted_text,
-            page_facts=page_facts,
-            normative_sources=normative_sources,
-            technical_assignment_sources=(technical_assignment_sources),
-            conflict_candidates=conflict_candidates,
-            user_package_sources=user_package_sources,
-            document_context_sources=document_context_sources,
-            normative_text_limit=(self.normative_text_limit),
-            normative_system_prompt=(normative_system_prompt),
-            project_context_sources=project_context_sources,
-        )
         plan = engineering_plan(
             page_facts,
             extracted_text,
@@ -587,20 +574,93 @@ class CheckPageAgainstNorms:
                 assertion_id=(hypothesis.get("assertion") or {}).get("assertion_id"),
             )
 
-        (
-            summary,
-            candidate_selection,
-            metrics,
-        ) = await self._discover_candidates(
-            page_number=page_number,
-            prompt=prompt,
-            normative_source_ids=normative_source_ids,
-            technical_assignment_source_ids=(technical_assignment_source_ids),
-            user_package_source_ids=(user_package_source_ids),
-            image_bytes=image_bytes,
-            document_context_source_ids=document_context_source_ids,
-            check_cancellation=check_cancellation,
-        )
+        async def discover(sources, *, observed=None):
+            """Проверяет страницу с конкретным набором нормативных источников."""
+            prompt = build_normative_check_prompt(
+                page_number=page_number,
+                extracted_text=extracted_text,
+                page_facts=page_facts,
+                normative_sources=sources,
+                technical_assignment_sources=technical_assignment_sources,
+                conflict_candidates=conflict_candidates,
+                user_package_sources=user_package_sources,
+                document_context_sources=document_context_sources,
+                normative_text_limit=self.normative_text_limit,
+                normative_system_prompt=normative_system_prompt,
+                project_context_sources=project_context_sources,
+            )
+            return await self._discover_candidates(
+                page_number=page_number,
+                prompt=prompt,
+                normative_source_ids=tuple(
+                    row.source_id for row in sources if row.source_id
+                ),
+                technical_assignment_source_ids=technical_assignment_source_ids,
+                user_package_source_ids=user_package_source_ids,
+                image_bytes=image_bytes,
+                document_context_source_ids=document_context_source_ids,
+                check_cancellation=check_cancellation,
+                observed_candidates=observed,
+            )
+
+        observed: list[dict[str, Any]] = []
+        try:
+            summary, candidate_selection, metrics = await discover(
+                normative_sources, observed=observed
+            )
+        except VisionModelError as error:
+            if error.reason_code != "context_length_exceeded":
+                raise
+            protected = {
+                source_id
+                for conflict in conflict_candidates
+                for source_id in conflict.normative_source_ids
+            }
+            shared = tuple(
+                row for row in normative_sources if row.source_id in protected
+            )
+            partitionable = tuple(
+                row for row in normative_sources if row.source_id not in protected
+            )
+            if len(partitionable) <= 1:
+                raise
+            # Связанные с конфликтом фрагменты остаются вместе с ТЗ в каждой порции.
+            ordered = sorted(partitionable, key=lambda source: source.document_id or "")
+            middle = len(ordered) // 2
+            batches = [tuple(ordered[middle:]), tuple(ordered[:middle])]
+            summaries, batch_metrics = [], [error.metrics] if error.metrics else []
+            while batches:
+                chunk = batches.pop()
+                if check_cancellation is not None:
+                    await check_cancellation()
+                try:
+                    summary, _, batch_metric = await discover(
+                        (*shared, *chunk), observed=observed
+                    )
+                except VisionModelError as failure:
+                    if (
+                        failure.reason_code != "context_length_exceeded"
+                        or len(chunk) <= 1
+                    ):
+                        raise
+                    if failure.metrics is not None:
+                        batch_metrics.append(failure.metrics)
+                    middle = len(chunk) // 2
+                    batches.extend((chunk[middle:], chunk[:middle]))
+                    continue
+                summaries.append(summary)
+                batch_metrics.append(batch_metric)
+                logger.info(
+                    "normative_context_batch_complete page=%s sources=%s pending=%s",
+                    page_number,
+                    len(shared) + len(chunk),
+                    len(batches),
+                )
+            summary = " ".join(dict.fromkeys(value for value in summaries if value))
+            candidate_selection = select_violation_candidates(
+                observed, page_number=page_number
+            )
+            metrics = _combine_generation_metrics(batch_metrics)
 
         # Восстановление факта повторения маркировки не зависит от того,
         # заметила ли модель обозначение в конкретном VLM batch.

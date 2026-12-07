@@ -26,6 +26,9 @@ from pdrd_api_gateway.core.container import (
     ApplicationContainer,
 )
 from pdrd_api_gateway.domain.prompt_snapshot import project_context_prompt_version
+from pdrd_api_gateway.infrastructure.orchestration.project_context import (
+    read_project_context_runtime,
+)
 from pdrd_api_gateway.transport.http.dependencies import (
     get_container,
 )
@@ -136,7 +139,9 @@ async def preflight_project_context(
             },
         )
         options = {
-            "prompt_version": project_context_prompt_version(snapshot),
+            "prompt_version": project_context_prompt_version(
+                snapshot, await read_project_context_runtime(service.analysis_url)
+            ),
             "prompt_snapshot_ref": f"{temporary_id}.{token}",
         }
     try:

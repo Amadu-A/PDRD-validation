@@ -49,6 +49,9 @@ class VllmSettings(BaseModel):
     base_url: str = "http://shared-vlm:8000/v1"
 
     model: str = "shared-vlm"
+    runtime_namespace: str = Field(default="", max_length=160)
+    enable_thinking: bool = False
+    send_thinking_setting: bool = True
 
     request_timeout_seconds: float = Field(
         default=600.0,
