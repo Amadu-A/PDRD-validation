@@ -30,3 +30,14 @@ class AnalysisProgressProbe(Protocol):
     ) -> bool:
         """Обновляет отдельные счётчики ожидающих и выполняющихся VLM-запросов."""
         ...
+
+    async def report_failure(
+        self,
+        *,
+        document_id: UUID,
+        stage: str,
+        reason: str,
+        page: int,
+    ) -> None:
+        """Передаёт безопасную причину остановки этапа в карточку задания."""
+        ...

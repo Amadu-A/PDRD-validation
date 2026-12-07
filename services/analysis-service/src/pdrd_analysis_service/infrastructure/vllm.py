@@ -9,21 +9,32 @@ import logging
 import re
 import time
 from dataclasses import replace
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
+from hashlib import sha256
 from typing import Any
 
 import httpx
 
+from pdrd_analysis_service.application.performance import current_profile
 from pdrd_analysis_service.application.ports.vision_model import (
     VisionModelError,
     VisionModelOutputBudgetError,
 )
-from pdrd_analysis_service.application.prompt_catalog import instruction
+from pdrd_analysis_service.application.prompt_catalog import (
+    instruction,
+    prompt_snapshot_digest,
+)
 from pdrd_analysis_service.application.vision_execution import current_vision_execution
 from pdrd_analysis_service.domain.analysis import (
     GenerationMetrics,
     GenerationResult,
+)
+from pdrd_analysis_service.infrastructure.vllm_diagnostics import (
+    REASON_MESSAGES,
+    provider_failure,
+)
+from pdrd_analysis_service.infrastructure.vllm_runtime import (
+    VllmRuntime,
+    conservative_input_tokens,
 )
 
 logger = logging.getLogger(
@@ -98,6 +109,8 @@ class VllmStructuredVisionModel:
         max_attempts: int,
         retry_backoff_seconds: float,
         max_retry_num_predict: int,
+        runtime: VllmRuntime | None = None,
+        enable_thinking: bool | None = False,
     ) -> None:
         """Сохраняет stable logical vLLM contract."""
         self._base_url = base_url.rstrip(
@@ -118,6 +131,8 @@ class VllmStructuredVisionModel:
 
         self._max_retry_num_predict = max_retry_num_predict
         self._max_model_len: int | None = None
+        self._runtime = runtime
+        self._enable_thinking = enable_thinking
 
     async def generate_json(
         self,
@@ -137,6 +152,10 @@ class VllmStructuredVisionModel:
 
         last_content = ""
         attempt_metrics: list[GenerationMetrics] = []
+        runtime = await self._runtime.profile() if self._runtime is not None else None
+        context_limit = (
+            runtime.context_limit if runtime is not None else self._max_model_len
+        )
 
         for attempt in range(
             1,
@@ -156,6 +175,23 @@ class VllmStructuredVisionModel:
                 image_bytes=image_bytes,
             )
 
+            request_bytes = len(
+                json.dumps(
+                    request_payload, ensure_ascii=False, separators=(",", ":")
+                ).encode()
+            )
+            estimated_tokens = conservative_input_tokens(attempt_prompt, image_bytes)
+            input_tokens = None
+            if (
+                self._runtime is not None
+                and context_limit is not None
+                and (
+                    estimated_tokens >= 32768
+                    or estimated_tokens + attempt_num_predict > context_limit
+                )
+            ):
+                input_tokens = await self._runtime.tokenize(request_payload)
+            checked_tokens = estimated_tokens if input_tokens is None else input_tokens
             logger.info(
                 (
                     "[VLM:%s] START provider=vllm attempt=%s max_tokens=%s image=%s prompt_chars=%s request_bytes=%s"
@@ -165,11 +201,7 @@ class VllmStructuredVisionModel:
                 attempt_num_predict,
                 image_bytes is not None,
                 len(attempt_prompt),
-                len(
-                    json.dumps(
-                        request_payload, ensure_ascii=False, separators=(",", ":")
-                    ).encode("utf-8")
-                ),
+                request_bytes,
             )
 
             started_at = time.perf_counter()
@@ -179,22 +211,110 @@ class VllmStructuredVisionModel:
                 attempt=attempt,
                 budget=attempt_num_predict,
                 started=started_at,
+                input_tokens=input_tokens,
+                *,
+                sent: bool = True,
             ) -> GenerationMetrics:
                 """Учитывает время и запрос; неизвестный расход GPU остаётся неизвестным."""
                 attempt_metrics.append(
                     GenerationMetrics(
-                        attempt,
+                        attempt if sent else attempt - 1,
                         reason,
                         budget,
                         round((time.perf_counter() - started) * 1000, 2),
                         0.0,
-                        None,
+                        input_tokens,
                         None,
                         0,
                         0,
                     )
                 )
                 return self._combined_metrics(attempt_metrics)
+
+            def log_failure(
+                reason,
+                status_code,
+                *,
+                provider=None,
+                budget=attempt_num_predict,
+                prompt_text=attempt_prompt,
+                byte_count=request_bytes,
+                token_count=checked_tokens,
+                exact=input_tokens is not None,
+            ):
+                """Публикует идентификаторы и размеры, исключая содержание материалов."""
+                profile = current_profile.get()
+                execution = current_vision_execution.get()
+                page = re.match(r"^[^:]+:(\d+)(?=:|$)", stage)
+                probe = re.search(r":probe(\d+)", stage)
+                logger.warning(
+                    "vlm_failure %s",
+                    json.dumps(
+                        {
+                            "document_id": profile.document_id
+                            if profile
+                            else execution.job_key
+                            if execution
+                            else None,
+                            "job_id": None,
+                            "stage": stage,
+                            "page": profile.page
+                            if profile
+                            else int(page[1])
+                            if page
+                            else None,
+                            "probe": int(probe[1]) if probe else None,
+                            "model_alias": self._model,
+                            "physical_model": runtime.physical_model
+                            if runtime
+                            else None,
+                            "status": status_code,
+                            "reason_code": reason,
+                            "provider_type": provider.provider_type
+                            if provider
+                            else None,
+                            "provider_code": provider.code if provider else None,
+                            "request_id": provider.request_id if provider else None,
+                            "request_bytes": byte_count,
+                            "input_tokens": token_count,
+                            "token_count_method": "provider"
+                            if exact
+                            else "conservative_estimate",
+                            "model_context": context_limit,
+                            "reserved_output_tokens": budget,
+                            "image_count": int(image_bytes is not None),
+                            "image_bytes": len(image_bytes or b""),
+                            "prompt_digest": sha256(prompt_text.encode()).hexdigest(),
+                            "schema_digest": sha256(
+                                json.dumps(
+                                    schema, ensure_ascii=False, sort_keys=True
+                                ).encode()
+                            ).hexdigest(),
+                            "snapshot_digest": prompt_snapshot_digest(),
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
+                )
+
+            if (
+                context_limit is not None
+                and checked_tokens + attempt_num_predict > context_limit
+            ):
+                reason = "context_length_exceeded"
+                log_failure(reason, 400)
+                raise VisionModelError(
+                    f"{REASON_MESSAGES[reason]} {checked_tokens} + {attempt_num_predict} > {context_limit}."
+                    + (
+                        " Подсчёт входа приблизительный."
+                        if input_tokens is None
+                        else ""
+                    ),
+                    metrics=record_failure(reason, sent=False),
+                    status_code=400,
+                    error_code=reason,
+                    reason_code=reason,
+                )
 
             try:
                 async with httpx.AsyncClient(
@@ -211,26 +331,20 @@ class VllmStructuredVisionModel:
                     response.raise_for_status()
 
             except httpx.HTTPStatusError as error:
-                failure_metrics = record_failure("http_status")
-                code, retry_after, request_id = self._provider_failure(error.response)
-                retryable = (
-                    error.response.status_code in _RETRYABLE_HTTP_STATUSES
-                    and code
-                    not in {
-                        "context_length_exceeded",
-                        "invalid_request_error",
-                        "invalid_request",
-                    }
+                failure = provider_failure(error.response)
+                status_code = error.response.status_code
+                log_failure(failure.reason, status_code, provider=failure)
+                provider_error = VisionModelError(
+                    f"{REASON_MESSAGES[failure.reason]} Этап {stage}, HTTP {status_code}."
+                    + (f" Запрос {failure.request_id}." if failure.request_id else ""),
+                    metrics=record_failure(failure.reason),
+                    status_code=status_code,
+                    error_code=failure.code or failure.reason,
+                    reason_code=failure.reason,
+                    request_id=failure.request_id,
+                    retry_after_seconds=failure.retry_after,
                 )
-                logger.warning(
-                    "[VLM:%s] HTTP_ERROR status=%s code=%s request_id=%s retry_after=%.2f",
-                    stage,
-                    error.response.status_code,
-                    code or "unknown",
-                    request_id or "unknown",
-                    retry_after,
-                )
-                if retryable and self._can_retry_transport_error(
+                if provider_error.retryable and self._can_retry_transport_error(
                     attempt=attempt,
                     status_code=(error.response.status_code),
                 ):
@@ -247,30 +361,20 @@ class VllmStructuredVisionModel:
 
                     await self._retry_delay(
                         attempt=attempt,
-                        retry_after_seconds=retry_after,
+                        retry_after_seconds=failure.retry_after,
                     )
 
                     continue
 
-                raise VisionModelError(
-                    (
-                        "shared-vlm вернул HTTP ошибку "
-                        f"на этапе {stage}: "
-                        f"{error.response.status_code}."
-                        + (f" Код провайдера: {code}." if code else "")
-                    ),
-                    metrics=failure_metrics,
-                    status_code=error.response.status_code,
-                    error_code=code,
-                    retry_after_seconds=retry_after,
-                ) from error
+                raise provider_error from None
 
             except (
                 httpx.TimeoutException,
                 httpx.NetworkError,
                 httpx.RemoteProtocolError,
             ) as error:
-                failure_metrics = record_failure("transport")
+                log_failure("provider_unavailable", None)
+                failure_metrics = record_failure("provider_unavailable")
                 if attempt < self._max_attempts:
                     logger.warning(
                         (
@@ -297,16 +401,20 @@ class VllmStructuredVisionModel:
                         f"Не удалось обратиться к shared-vlm на этапе {stage}: {type(error).__name__}"
                     ),
                     metrics=failure_metrics,
-                ) from error
+                    status_code=503,
+                    reason_code="provider_unavailable",
+                ) from None
 
             except httpx.HTTPError as error:
-                failure_metrics = record_failure("transport")
+                log_failure("provider_unknown_error", None)
+                failure_metrics = record_failure("provider_unknown_error")
                 raise VisionModelError(
                     (
                         f"Не удалось обратиться к shared-vlm на этапе {stage}: {type(error).__name__}"
                     ),
                     metrics=failure_metrics,
-                ) from error
+                    reason_code="provider_unknown_error",
+                ) from None
 
             total_duration_ms = round(
                 (time.perf_counter() - started_at) * 1000,
@@ -429,10 +537,10 @@ class VllmStructuredVisionModel:
             except json.JSONDecodeError as error:
                 if finish_reason == "length":
                     retry_limit = self._max_retry_num_predict
-                    if self._max_model_len is not None and prompt_tokens is not None:
+                    if context_limit is not None and prompt_tokens is not None:
                         retry_limit = min(
                             retry_limit,
-                            max(0, self._max_model_len - prompt_tokens - 512),
+                            max(0, context_limit - prompt_tokens - 512),
                         )
                     next_num_predict = min(
                         attempt_num_predict * 2,
@@ -675,9 +783,11 @@ class VllmStructuredVisionModel:
             "seed": seed,
             "max_tokens": num_predict,
             "stream": False,
-            "chat_template_kwargs": {
-                "enable_thinking": False,
-            },
+            **(
+                {"chat_template_kwargs": {"enable_thinking": self._enable_thinking}}
+                if self._enable_thinking is not None
+                else {}
+            ),
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
@@ -851,36 +961,6 @@ class VllmStructuredVisionModel:
         execution = current_vision_execution.get()
         if execution is not None:
             await execution.checkpoint()
-
-    @staticmethod
-    def _provider_failure(response: httpx.Response) -> tuple[str, float, str]:
-        """Читает только безопасный код и служебные заголовки, не публикуя сообщение с документом."""
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = {}
-        error = payload.get("error") if isinstance(payload, dict) else None
-        code = (
-            str(error.get("code") or error.get("type") or "")
-            if isinstance(error, dict)
-            else ""
-        )
-        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", code):
-            code = ""
-        request_id = response.headers.get("x-request-id", "")
-        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", request_id):
-            request_id = ""
-        raw = response.headers.get("Retry-After", "")
-        try:
-            retry_after = float(raw)
-        except ValueError:
-            try:
-                retry_after = (
-                    parsedate_to_datetime(raw) - datetime.now(UTC)
-                ).total_seconds()
-            except (ValueError, TypeError, OverflowError):
-                retry_after = 0
-        return code, max(0.0, min(60.0, retry_after)), request_id
 
     def _health_url(
         self,

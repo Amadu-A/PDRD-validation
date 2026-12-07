@@ -13,6 +13,23 @@ import re
 from pdrd_analysis_service.domain.document_context import document_fact_from_mapping
 
 
+def _system_pattern() -> str:
+    """Кодирует тот же предел 80 в одном регулярном выражении для XGrammar."""
+    alternatives = []
+    for letters in range(1, 4):
+        digits = 80 - letters
+        suffixes = [f"[0-9]{{1,{digits}}}"]
+        suffixes.extend(
+            f"[0-9]{{{left}}}-[0-9]{{1,{digits - left - 1}}}"
+            for left in range(1, digits - 1)
+        )
+        alternatives.append(f"[А-ЯA-Z]{{{letters}}}(?:{'|'.join(suffixes)})")
+    return "^(?:" + "|".join(alternatives) + ")?$"
+
+
+_SYSTEM_PATTERN = _system_pattern()
+
+
 def visual_rows_schema():
     """Общий заголовок группы записывается один раз; строки не дублируют имя в цитате."""
     box = {
@@ -45,8 +62,7 @@ def visual_rows_schema():
             "properties": {
                 "system": {
                     "type": "string",
-                    "maxLength": 80,
-                    "pattern": "^(?:[А-ЯA-Z]{1,3}[0-9]+(?:-[0-9]+)?)?$",
+                    "pattern": _SYSTEM_PATTERN,
                 },
                 "header": {"type": "string", "maxLength": 220},
                 "bbox": box,

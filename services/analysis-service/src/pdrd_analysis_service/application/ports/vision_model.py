@@ -24,6 +24,8 @@ class VisionModelError(RuntimeError):
         status_code: int | None = None,
         error_code: str = "",
         retry_after_seconds: float = 0,
+        reason_code: str = "",
+        request_id: str = "",
     ) -> None:
         """Сохраняет известные затраты, не сохраняя исходный ответ провайдера."""
         super().__init__(message)
@@ -31,6 +33,8 @@ class VisionModelError(RuntimeError):
         self.status_code = status_code
         self.error_code = error_code
         self.retry_after_seconds = retry_after_seconds
+        self.reason_code = reason_code or error_code
+        self.request_id = request_id
         self.retryable = status_code in {
             408,
             425,
@@ -39,10 +43,17 @@ class VisionModelError(RuntimeError):
             502,
             503,
             504,
-        } and error_code not in {
+        } and self.reason_code not in {
             "context_length_exceeded",
             "invalid_request_error",
             "invalid_request",
+            "unsupported_structured_output",
+            "invalid_json_schema",
+            "unsupported_parameter",
+            "chat_template_error",
+            "multimodal_input_error",
+            "model_not_found",
+            "provider_invalid_request",
         }
 
 

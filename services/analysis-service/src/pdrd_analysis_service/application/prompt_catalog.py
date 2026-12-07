@@ -2,6 +2,7 @@
 
 """Каталог инструкций и локальная привязка неизменяемого снимка к запросу."""
 
+import json
 import re
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -14,6 +15,9 @@ from pdrd_analysis_service.application.prompt_resources import PROMPTS
 _FIELDS = re.compile(r"\{\{([a-z0-9_]+)\}\}")
 _snapshot: ContextVar[Mapping[str, str] | None] = ContextVar(
     "prompt_snapshot", default=None
+)
+_snapshot_digest: ContextVar[str | None] = ContextVar(
+    "prompt_snapshot_digest", default=None
 )
 _GROUPS = {
     "system": "Служебные инструкции",
@@ -56,13 +60,25 @@ def catalog() -> list[dict]:
 
 
 @contextmanager
-def use_prompt_snapshot(texts: Mapping[str, str]):
+def use_prompt_snapshot(texts: Mapping[str, str], *, digest: str | None = None):
     """Изолирует одновременные задания и наследуется задачами одного запроса."""
-    token = _snapshot.set(MappingProxyType(dict(texts)))
+    copied = dict(texts)
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        digest = sha256(
+            json.dumps(copied, ensure_ascii=False, sort_keys=True).encode()
+        ).hexdigest()
+    token = _snapshot.set(MappingProxyType(copied))
+    digest_token = _snapshot_digest.set(digest)
     try:
         yield
     finally:
+        _snapshot_digest.reset(digest_token)
         _snapshot.reset(token)
+
+
+def prompt_snapshot_digest() -> str | None:
+    """Возвращает версию снимка для диагностики и точного кэша."""
+    return _snapshot_digest.get()
 
 
 def instruction(prompt_id: str, **values: object) -> str:

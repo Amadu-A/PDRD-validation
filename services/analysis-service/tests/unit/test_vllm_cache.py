@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from pdrd_analysis_service.core.settings import (
     Settings,
@@ -19,6 +20,7 @@ from pdrd_analysis_service.domain.analysis import (
 from pdrd_analysis_service.infrastructure.vllm_cache import (
     CachedStructuredVisionModel,
 )
+from pdrd_analysis_service.infrastructure.vllm_runtime import VllmRuntime
 
 
 class RecordingVisionModel:
@@ -140,6 +142,50 @@ async def _generate(
         stage="page_understanding:1",
         image_bytes=image_bytes,
     )
+
+
+async def test_switch_physical_model_behind_same_alias_invalidates_cached_response(
+    tmp_path, monkeypatch
+):
+    """Профиль перечитывает физическую модель и запрещает попадание в прежний кэш."""
+    active_model = "publisher/model-a"
+    http_client = httpx.AsyncClient
+
+    def metadata(request):
+        """Модели отличаются только физическим root, как при смене общего endpoint."""
+        if request.url.path == "/version":
+            return httpx.Response(200, json={"version": "1.0"})
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "shared-vlm", "root": active_model, "max_model_len": 1048576}
+                ]
+            },
+        )
+
+    monkeypatch.setattr(
+        "pdrd_analysis_service.infrastructure.vllm_runtime.httpx.AsyncClient",
+        lambda **kw: http_client(transport=httpx.MockTransport(metadata), **kw),
+    )
+    runtime = VllmRuntime("http://provider/v1", "shared-vlm", "", 1)
+    delegate = RecordingVisionModel(payload={"value": "physical-a"})
+    cached = CachedStructuredVisionModel(
+        delegate=delegate,
+        provider_identity="shared-vlm",
+        root_path=tmp_path,
+        namespace="test",
+        ttl_seconds=60,
+        enabled=True,
+        runtime_identity=runtime.cache_identity,
+    )
+    assert (await _generate(cached)).payload["value"] == "physical-a"
+    assert (await _generate(cached)).metrics.done_reason == "cache_hit"
+    active_model = "publisher/model-b"
+    delegate.payload = {"value": "physical-b"}
+    runtime._expires = 0
+    assert (await _generate(cached)).payload["value"] == "physical-b"
+    assert delegate.calls == 2
 
 
 async def test_cache_persists_across_wrapper_instances(

@@ -53,6 +53,23 @@ class HttpAnalysisProgressProbe:
             gpu={"waiting": waiting, "running": running},
         )
 
+    async def report_failure(
+        self,
+        *,
+        document_id: UUID,
+        stage: str,
+        reason: str,
+        page: int,
+    ) -> None:
+        """Публикует только тип причины и физическую страницу."""
+        await self._post(
+            document_id=document_id,
+            stage=stage,
+            current=page,
+            total=0,
+            failure={"reason": reason, "page": page},
+        )
+
     async def _post(
         self,
         *,
@@ -61,6 +78,7 @@ class HttpAnalysisProgressProbe:
         current: int,
         total: int,
         gpu: dict[str, int] | None = None,
+        failure: dict[str, str | int] | None = None,
     ) -> bool:
         """Передаёт best-effort heartbeat, возвращая durable сигнал отмены."""
         url = f"{self.base_url.rstrip('/')}/internal/v1/analysis-progress/{document_id}"
@@ -77,6 +95,7 @@ class HttpAnalysisProgressProbe:
                     json={
                         "stage": stage,
                         **({"gpu": gpu} if gpu is not None else {}),
+                        **({"vlm_failure": failure} if failure is not None else {}),
                     },
                 )
 

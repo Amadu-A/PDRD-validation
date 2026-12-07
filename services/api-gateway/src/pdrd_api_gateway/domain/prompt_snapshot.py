@@ -40,10 +40,13 @@ def read_snapshot(snapshot: str) -> dict:
     return {"schema": 1, "digest": data["digest"], "entries": json.loads(body)}
 
 
-def project_context_prompt_version(snapshot: str) -> str:
-    """Разделяет результаты классификации ПЗ по обоим используемым текстам."""
+def project_context_prompt_version(snapshot: str | None, runtime_identity: str) -> str:
+    """Разделяет результаты классификации ПЗ по текстам и inference runtime."""
+    if snapshot is None:
+        return digest(f"legacy:{runtime_identity}")
     entries = read_snapshot(snapshot)["entries"]
     return digest(
         entries["project_context.validate"]["version"]
         + entries["system.retry"]["version"]
+        + runtime_identity
     )

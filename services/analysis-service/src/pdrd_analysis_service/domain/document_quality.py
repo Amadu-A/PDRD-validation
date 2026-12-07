@@ -29,6 +29,11 @@ _SECTION = re.compile(
     re.I,
 )
 _PROJECT_TITLE = re.compile(r"комплекс\s+зданий\s+и\s+сооружений\s+объект[а-яё]*", re.I)
+_DRAWING_LEGEND_HEADER = re.compile(
+    r"^(?:условные\s+обозначения\s+)?графическое\s+и\s+текстовое\s+"
+    r"(?:обозначение\s+наименование\s+оборудования|наименование\s+оборудования\s+обозначение)\b",
+    re.I,
+)
 _REPEATED_WORD = re.compile(r"(?<!\w)(не|для|при|по|из|или)\s+\1(?!\w)", re.I)
 _SDR = re.compile(
     r"\bSDR\s*(?P<sdr>\d+(?:[.,]\d+)?)(?:\s*[-–]?\s*)(?P<d>\d{2,4})\s*[хx×*]\s*(?P<t>\d+(?:[.,]\d+)?)",
@@ -399,6 +404,7 @@ def document_quality_facts(pages):
                 and len(normalized.split()) >= 20
                 and paragraph.endswith((".", ";"))
                 and not _CODE.search(paragraph)
+                and not _DRAWING_LEGEND_HEADER.match(paragraph)
                 and not re.search(r"Инв\.|Взам\.|Подп\.|Кол\.уч", paragraph)
             ):
                 paragraph_mentions[normalized].append((page, paragraph))

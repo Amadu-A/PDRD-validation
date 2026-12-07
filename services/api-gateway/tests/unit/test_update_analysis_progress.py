@@ -17,6 +17,7 @@ from pdrd_api_gateway.domain.analysis_job import (
     AnalysisJob,
     AnalysisJobStatus,
     AnalysisProgressStage,
+    AnalysisVlmFailure,
 )
 
 
@@ -217,6 +218,26 @@ async def test_progress_checkpoint_updates_processing_job() -> None:
     assert result.cancelled is False
     assert job.progress_stage is AnalysisProgressStage.EXTRACTING_SOURCES
     assert factory.counters["updates"] == 1
+    assert factory.counters["commits"] == 1
+
+
+@pytest.mark.asyncio
+async def test_vlm_failure_persists_on_failed_stage() -> None:
+    """Прогресс сохраняет безопасную причину и физический номер страницы."""
+    job = build_processing_job()
+    assert job.document_id is not None
+    factory = FakeUnitOfWorkFactory(jobs={job.document_id: job})
+    use_case = UpdateAnalysisProgress(unit_of_work_factory=factory)
+
+    result = await use_case.execute(
+        document_id=job.document_id,
+        stage=AnalysisProgressStage.CHECKING_REQUIREMENTS,
+        vlm_failure=(AnalysisVlmFailure.CONTEXT, 2),
+    )
+
+    assert result.changed and not result.cancelled
+    assert job.error_code == "vlm_context_length_exceeded"
+    assert job.error_message.startswith("Страница PDF 2.")
     assert factory.counters["commits"] == 1
 
 

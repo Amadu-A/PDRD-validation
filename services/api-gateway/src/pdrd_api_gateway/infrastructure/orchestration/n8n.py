@@ -25,6 +25,9 @@ from pdrd_api_gateway.domain.prompt_snapshot import (
     project_context_prompt_version,
     read_snapshot,
 )
+from pdrd_api_gateway.infrastructure.orchestration.project_context import (
+    read_project_context_runtime,
+)
 
 _RETRYABLE_HTTP_STATUSES = frozenset(
     {
@@ -52,9 +55,11 @@ class N8nAnalysisOrchestrator:
         self,
         *,
         settings: OrchestrationSettings,
+        analysis_url: str,
     ) -> None:
         """Сохраняет настройки n8n adapter."""
         self._settings = settings
+        self._analysis_url = analysis_url
 
     async def execute(
         self,
@@ -78,6 +83,11 @@ class N8nAnalysisOrchestrator:
         data = self._build_data(
             artifacts,
         )
+        if submission.use_explanatory_note:
+            data["project_context_prompt_version"] = project_context_prompt_version(
+                submission.prompt_snapshot,
+                await read_project_context_runtime(self._analysis_url),
+            )
 
         url = (
             self._settings.base_url.rstrip(
@@ -104,8 +114,6 @@ class N8nAnalysisOrchestrator:
                 response.raise_for_status()
 
         except httpx.HTTPStatusError as error:
-            response_text = error.response.text[:1000]
-
             error_type = (
                 AnalysisOrchestrationTransientError
                 if _is_retryable_http_status(
@@ -115,10 +123,7 @@ class N8nAnalysisOrchestrator:
             )
 
             raise error_type(
-                "n8n workflow завершился "
-                "HTTP ошибкой: "
-                f"{error.response.status_code}. "
-                f"Ответ: {response_text}",
+                f"n8n workflow завершился HTTP ошибкой: {error.response.status_code}.",
             ) from error
 
         except (
@@ -215,9 +220,6 @@ class N8nAnalysisOrchestrator:
             data["prompt_snapshot_digest"] = read_snapshot(submission.prompt_snapshot)[
                 "digest"
             ]
-            data["project_context_prompt_version"] = project_context_prompt_version(
-                submission.prompt_snapshot
-            )
 
         if submission.use_explanatory_note:
             if submission.note_start_page is None or submission.note_end_page is None:
