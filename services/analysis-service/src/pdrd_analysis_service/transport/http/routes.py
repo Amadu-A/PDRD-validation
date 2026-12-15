@@ -287,6 +287,7 @@ def _finding_draft_payload(
             for source in finding.basis_sources
         ],
         experience_query=(finding.experience_query),
+        normative_query=finding.normative_query,
         technical_assignment_source_ids=list(
             finding.technical_assignment_source_ids,
         ),
@@ -840,6 +841,11 @@ async def finalize_findings(
                 finding_id: tuple(source.to_domain() for source in sources)
                 for finding_id, sources in request.normative_candidates_by_finding.items()
             },
+            **(
+                {"normative_scope": request.normative_corpus.model_dump(mode="json")}
+                if request.normative_corpus
+                else {}
+            ),
         )
     except VisionModelError as error:
         raise HTTPException(

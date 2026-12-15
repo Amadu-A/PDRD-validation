@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from pdrd_analysis_service.application.evidence_audit import audit_findings_evidence
+from pdrd_analysis_service.application.finding_norms import question_for_check
 from pdrd_analysis_service.application.vision_execution import current_vision_execution
 from pdrd_analysis_service.domain.analysis import (
     DocumentContextSource,
@@ -552,6 +553,7 @@ def program_findings(
                 basis="",
                 basis_sources=selected_n,
                 experience_query="",
+                normative_query=question_for_check(check),
                 technical_assignment_source_ids=tuple(
                     source.source_id for source in selected_t
                 ),
@@ -864,7 +866,7 @@ def audit_engineering_candidates(findings, report):
             status = "needs_review"
             label = "; ".join(
                 dict.fromkeys(
-                    f"{item.fact.row_label}: {item.fact.value_raw} {item.fact.unit_raw}"
+                    f"{item.fact.row_label.rstrip(' :')}: {item.fact.value_raw} {item.fact.unit_raw}"
                     for item in totals
                 )
             )

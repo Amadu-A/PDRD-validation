@@ -16,9 +16,15 @@ from pdrd_api_gateway.application.ports.normative_catalog_management import (
 async def enforce_normative_section_access(request: Request) -> None:
     """Проверяет область доступа для раздела, категории и документа до изменения или выдачи."""
     authorizer = request.app.state.identity_authorizer
-    if authorizer is None or getattr(request.state, "verified_identity", None) is None:
-        return
     parts = request.url.path.strip("/").split("/")
+    if authorizer is None:
+        return
+    if getattr(request.state, "verified_identity", None) is None:
+        if len(parts) == 6 and parts[3] == "documents" and parts[5] == "content":
+            raise HTTPException(
+                401, "Для просмотра нормативного документа требуется вход."
+            )
+        return
     if len(parts) < 5:
         return
     try:

@@ -29,6 +29,7 @@ from pdrd_knowledge_service.domain.normative_catalog import (
 from pdrd_knowledge_service.domain.normative_references import (
     clause_candidates,
     explicit_references,
+    topic_words,
 )
 from pdrd_knowledge_service.domain.search import (
     NormativeSearchResult,
@@ -401,21 +402,23 @@ class SearchNormative:
             )
             if topics:
                 # Только групповой поиск. Оставляем место семантическим результатам.
+                subjects = {q: topic_words(q) for q in topics}
                 async with self.unit_of_work_factory() as uow:
                     matches = await uow.requirements.find_topics(
                         scope.section_id,
                         scope.document_ids,
-                        topics,
+                        tuple(dict.fromkeys(subjects.values())),
                         min(5, self.max_sources // 2),
                     )
-                by_topic = {q: {} for q in topics}
+                by_topic = {q: {} for q in subjects.values()}
                 for query, row in matches:
                     for points in clause_candidates(
                         [row], str(scope.section_id)
                     ).values():
                         for point in points:
                             by_topic[query].setdefault(point.point_id, point)
-                for query, exact in by_topic.items():
+                for query, subject in subjects.items():
+                    exact = by_topic[subject]
                     if exact:
                         groups_by_query[query] = [
                             *exact.values(),
@@ -909,6 +912,9 @@ class SearchNormative:
         return NormativeSource(
             source_id=f"{source_prefix}{index}",
             point_id=point.point_id,
+            atomic_requirement=payload.get("atomic_requirement")
+            if point.score == 0.0
+            else None,
             score=round(
                 point.score,
                 4,

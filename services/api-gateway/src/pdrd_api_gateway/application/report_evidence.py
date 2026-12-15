@@ -5,6 +5,11 @@
 import re
 from collections import defaultdict
 
+from pdrd_api_gateway.application.normative_display import (
+    coverage_caption,
+    normative_display,
+)
+
 
 def page_ranges(pages):
     """Сворачивает только последовательные физические страницы."""
@@ -116,7 +121,7 @@ def conclusion_origin(finding):
     return " + ".join(result)
 
 
-def report_summary(result: dict) -> dict:
+def report_summary(result: dict, *, can_link: bool = True) -> dict:
     """Возвращает только адреса D и поля первого экрана, оставляя result.json неизменным."""
     findings = []
     number = 0
@@ -130,6 +135,13 @@ def report_summary(result: dict) -> dict:
                 if isinstance(row.get(key), str):
                     row[key] = display_addresses(row[key])
         row["conclusion_origin"] = conclusion_origin(finding)
+        row["normative_review"] = normative_display(finding, can_link=can_link)
+        if (
+            row.get("category") == "document_consistency"
+            and row.get("status") == "confirmed"
+            and not row["normative_review"]
+        ):
+            row["status_text"] = "Подтверждено по проекту"
         row.pop("origin_assertions", None)
         row["evidence_index"] = index
         if row.get("status") == "hypothesis":
@@ -162,6 +174,14 @@ def report_summary(result: dict) -> dict:
     # Полные страницы с OCR, результатами поиска и копиями замечаний выдаются
     # только в исходном результате. Навигация использует отдельную карту областей.
     compact = {**result, "findings": findings}
+    compact["normative_summary"] = coverage_caption(
+        result,
+        [
+            row.get("normative_review")
+            for row in findings
+            if isinstance(row, dict) and row.get("status") != "hypothesis"
+        ],
+    )
     compact.pop("pages", None)
     compact["limitations"] = list(
         display_limitations(result.get("limitations"), result.get("pages"))
@@ -274,7 +294,21 @@ def display_addresses(text: str) -> str:
         text,
     )
     text = re.sub(r"\s*\(p\d+r\d+(?:,\s*p\d+r\d+)*\)", "", text)
-    return re.sub(r"\bp([1-9]\d*)r\d+\b", r"стр. \1", text)
+    text = re.sub(r"\bp([1-9]\d*)r\d+\b", r"стр. \1", text)
+    text = re.sub(r"\b(стр\.\s*(\d+))\s*[-–—]\s*стр\.\s*\2\b", r"\1", text)
+    text = re.sub(r"\bunfinished(?=\s+предложени)", "незавершённом", text)
+    text = re.sub(r"\bДля подпитка\b", "Для подпитки", text)
+    if text.endswith(("(", "«")):
+        number = re.search(
+            r"(?i)примечание\s*\((\d+)\)\s+(?:отсутствует|не приведено)", text
+        )
+        if number:
+            return f"Проверить ссылку на примечание ({number[1]}). В перечне не найден соответствующий номер."
+        complete = re.split(r"(?<=[.!?])\s+(?=[А-ЯЁ])", text)
+        if len(complete) > 1:
+            text = " ".join(complete[:-1])
+    text = re.sub(r"(?<=[а-яёА-ЯЁ])::(?=\s)", ":", text)
+    return re.sub(r"(?i)\bна листе:\s*на листе\b", "На листе", text)
 
 
 def engineer_text(text):
@@ -351,7 +385,7 @@ def card_support(text, action="", proofs=()):
             < 2
         ):
             continue
-        result.append(("На листе", value))
+        result.append(("На листе", re.sub(r"^На листе\s*:?\s*", "", value)))
         occupied += " " + value.casefold()
         shown += 1
         if shown == 2:

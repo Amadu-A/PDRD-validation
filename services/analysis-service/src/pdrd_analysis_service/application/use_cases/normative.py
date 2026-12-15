@@ -343,6 +343,21 @@ class CheckPageAgainstNorms:
         summary = ""
         selection = select_violation_candidates([], page_number=page_number)
         mode, probe_round, bulk_round, call_index = "probe", 0, 0, 0
+        # На насыщенных расчётных таблицах повтор по length заново генерировал
+        # первые 4000 токенов. Сразу допускаем штатный второй предел без изменения числа задач.
+        sheet = current_sheet.get()
+        dense = (
+            sheet
+            and sum(
+                bool(
+                    r.get("row_id")
+                    and re.fullmatch(r"\d+[.,]\d+", r.get("text", "").strip())
+                )
+                for r in sheet.addresses.values()
+            )
+            >= 24
+        )
+        probe_limit = _NORMATIVE_PROBE_NUM_PREDICT * (2 if dense else 1)
         capacity_limit = _NORMATIVE_PROBE_BATCH_SIZE
         sparse_bulk_rounds = 0
         while selection.consolidated_count < self.max_issues:
@@ -352,7 +367,7 @@ class CheckPageAgainstNorms:
             num_predict = (
                 self.num_predict
                 if mode == "bulk"
-                else min(_NORMATIVE_PROBE_NUM_PREDICT, self.num_predict)
+                else min(probe_limit, self.num_predict)
             )
             suffix = (
                 ("bulk" if bulk_round == 0 else f"bulk{bulk_round + 1}")

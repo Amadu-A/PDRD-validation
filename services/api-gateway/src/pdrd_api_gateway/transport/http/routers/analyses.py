@@ -649,6 +649,7 @@ async def create_analysis(
 )
 async def get_analysis_result(
     job_id: UUID,
+    request: Request,
     container: Annotated[
         ApplicationContainer,
         Depends(
@@ -675,7 +676,13 @@ async def get_analysis_result(
             ):
                 raise HTTPException(404, "Замечание не найдено.")
             return evidence_details(rows[evidence_index])
-        return report_summary(result) if report_view == "compact" else result
+        if report_view == "compact":
+            return report_summary(
+                result,
+                can_link=request.app.state.identity_authorizer is None
+                or getattr(request.state, "verified_identity", None) is not None,
+            )
+        return result
 
     except AnalysisResultJobNotFoundError as error:
         raise HTTPException(

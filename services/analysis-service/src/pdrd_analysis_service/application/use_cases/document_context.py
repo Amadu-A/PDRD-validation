@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, replace
 from typing import Any
@@ -55,7 +55,10 @@ from pdrd_analysis_service.domain.document_context import (
     scope_key,
     subject_key,
 )
-from pdrd_analysis_service.domain.document_quality import document_quality_facts
+from pdrd_analysis_service.domain.document_quality import (
+    document_quality_facts,
+    resolved_edition_pair,
+)
 from pdrd_analysis_service.domain.engineering_assertion import (
     assertion_from_facts,
     assertion_subsumes,
@@ -233,40 +236,20 @@ def document_engineering_report(
 
 
 def _page_continuation(finding: FindingDraft, texts: dict[int, str]) -> FindingDraft:
-    """Проверяет дословный конец строки и начало следующей физической страницы."""
-    if not re.search(
-        r"обрыв|обрыва|обрезан|незаверш[её]н|без завершения", finding.comment, re.I
-    ):
-        return finding
-    if not re.search(r"предложени|фраз|абзац|полуслов", finding.comment, re.I):
-        return finding
+    """Проверяет раскрытие ссылки и продолжение фразы в пределах одного документа."""
     if (
         finding.basis_sources
         or finding.technical_assignment_basis_sources
         or finding.user_package_basis_sources
+        or finding.equipment_documentation_basis_sources
     ):
         return finding
-    page = finding.page
-    current = " ".join(native_evidence_text(texts.get(page, "")).split())
-    following = " ".join(native_evidence_text(texts.get(page + 1, "")).split())
-    # Начало предложения, перечисление и пропущенный лист не доказывают продолжение.
-    if not re.match(r"[а-яё]{3,}\s+[а-яё]{3,}\s+[^.!?]{4,300}[.!?](?:\s|$)", following):
-        return finding
-    for quote in re.findall(r"[«‘'\"“]([^»’'\"”]{20,220})[»’'\"”]", finding.comment):
-        quote = " ".join(quote.split())
-        if (
-            len(quote.split()) < 4
-            or not quote[-1].isalpha()
-            or current.count(quote) != 1
-        ):
-            continue
-        tail = current.split(quote, 1)[1].strip()
-        if tail and not (
-            re.match(r"[\w./-]+-[\w./-]+(?:\s|$)", tail)
-            and re.search(r"\b(?:Разработал|Разраб\.|Проверил|Стадия)\b", tail)
-            and re.search(r"\bЛист\b", tail)
-        ):
-            continue
+    if (
+        finding.status == "needs_review"
+        and not finding.normative_source_ids
+        and re.search(r"редакци", finding.comment, re.I)
+        and (pair := resolved_edition_pair(finding.comment, finding.page, texts))
+    ):
         return replace(
             finding,
             status="hypothesis",
@@ -274,13 +257,99 @@ def _page_continuation(finding: FindingDraft, texts: dict[int, str]) -> FindingD
                 *finding.origin_assertions,
                 {
                     "origin": "page_continuation",
-                    "reason": "sentence_continues_on_next_page",
-                    "pages": [page, page + 1],
-                    "quote": quote,
-                    "continuation": following.split(". ", 1)[0][:320],
+                    "reason": "same_clause_edition_supplied",
+                    "pages": list(pair),
                 },
             ),
         )
+    if not re.search(
+        r"обрыв|обрезан|незаверш[её]н|не заверш|без завершения|unfinished",
+        finding.comment,
+        re.I,
+    ) or not re.search(
+        r"предложени|фраз|абзац|полуслов|текст|примечани", finding.comment, re.I
+    ):
+        return finding
+    page = finding.page
+    current = native_evidence_text(texts.get(page, "")).split("[Рамка листа]")[0]
+    following = native_evidence_text(texts.get(page + 1, "")).split("[Рамка листа]")[0]
+    # Служебные строки пропускаются только в начале листа.
+    lines = [line.strip() for line in following.splitlines() if line.strip()]
+    header = re.compile(
+        r"(?:стр(?:аница)?\.?|лист)?\s*\d+(?:\s+из\s+\d+)?|(?:изм\.|стадия\s+лист|лист\s+№док|инв\.|подп\.|взам\.).*|[\w./-]+\d-[\w./-]+",
+        re.I,
+    )
+    while lines and header.fullmatch(lines[0]):
+        lines.pop(0)
+    following = " ".join(" ".join(lines).split())
+    current = " ".join(current.split())
+    for quote in re.findall(
+        r"[«‘'\"“]([^»’'\"”]{10,300})[»’'\"”]", finding.comment + " " + finding.evidence
+    ):
+        quote = " ".join(quote.split()).rstrip("…").strip()
+        if len(quote.split()) < 4 or not quote[-1].isalpha() or quote not in current:
+            continue
+        tail = current.rpartition(quote)[2].strip()
+        if tail and not (
+            re.fullmatch(
+                r"Лист\s+[\w./-]+-[\w./-]+\s+\d+\s+Изм\..{0,65}Подп\.?\s+Дата",
+                tail,
+                re.I,
+            )
+            or (
+                re.match(r"[\w./-]+-[\w./-]+(?:\s|$)", tail)
+                and re.search(r"\b(?:Разработал|Разраб\.|Проверил|Стадия)\b", tail)
+                and re.search(r"\bЛист\b", tail)
+            )
+        ):
+            continue
+        more = re.match(
+            r"[а-яё]{2,}\s+[а-яё]{2,}\s+[^!?]{3,400}?[.!?](?:\s|$)", following
+        )
+        # При повторе строки на листе берём последнюю только если полный вариант
+        # из доказательства дословно восстанавливается на границе таблицы.
+        if len(quote) < 20 or current.count(quote) > 1:
+            continuations = [
+                s[len(quote) + 1 :]
+                for s in re.findall(
+                    r"""[«‘'"“]([^»’'"”]{15,240})[»’'"”]""", finding.evidence
+                )
+                if s.startswith(quote + " ")
+                and len(s.split()) >= len(quote.split()) + 2
+            ]
+            more = next(
+                (
+                    m
+                    for s in continuations
+                    if (m := re.match(re.escape(s) + r"(?:\s|$)", following))
+                ),
+                None,
+            )
+        if more:
+            return replace(
+                finding,
+                status="hypothesis",
+                origin_assertions=(
+                    *finding.origin_assertions,
+                    {
+                        "origin": "page_continuation",
+                        "reason": "sentence_continues_on_next_page",
+                        "pages": [page, page + 1],
+                        "quote": quote,
+                        "continuation": more[0].strip(),
+                    },
+                ),
+            )
+        if not following and (
+            finding.status == "confirmed"
+            or re.search(r"unfinished", finding.comment, re.I)
+        ):
+            return replace(
+                finding,
+                status="needs_review",
+                comment=f"Проверить продолжение фразы «{quote}». Следующая страница не проверена.",
+                recommendation_draft="Сверить окончание абзаца на соседнем листе.",
+            )
     return finding
 
 
@@ -1339,6 +1408,74 @@ def _same_requirement_claim(program, candidate):
     return verified_programmatic_check(program)
 
 
+def _merge_keys(finding):
+    """Строит ключи предварительного отбора. Решение о слиянии всегда проверяется отдельно."""
+    assertion = read_assertion(finding.origin_assertions)
+    if assertion:
+        yield "assertion", assertion.identity
+        if assertion.claim_type == "contradiction":
+            yield "comparison", assertion.object_key, assertion.conditions
+        for item in assertion.observations:
+            if assertion.claim_type == "contradiction":
+                yield "equipment", normalize_label(item.fact.identifier)
+            if (
+                assertion.claim_type == "missing_justification"
+                or assertion.property_key.startswith("program:")
+            ):
+                yield (
+                    "basis",
+                    assertion.object_key,
+                    property_key(item.fact),
+                    scope_key(item.fact),
+                    item.page,
+                    item.index,
+                )
+    details = finding.equipment_details or {}
+    if details.get("object_ref"):
+        yield "equipment", normalize_label(details["object_ref"])
+    for source in (
+        *finding.basis_sources,
+        *finding.technical_assignment_basis_sources,
+        *finding.user_package_basis_sources,
+    ):
+        yield "source", source.source_id, source.text
+    if finding.document_context_source_ids:
+        yield (
+            "literal",
+            normalize_label(finding.object_ref),
+            normalize_label(finding.comment),
+            normalize_label(finding.evidence),
+        )
+
+
+def _same_basis_question(program, candidate):
+    """Только общий вопрос о расчёте той же величины, уже раскрытый программной проверкой."""
+    if (
+        program.status != "needs_review"
+        or candidate.status != "needs_review"
+        or not program.normative_query
+        or not any(
+            o.get("origin") == "checked_scope_wording"
+            for o in candidate.origin_assertions
+        )
+        or candidate.basis_sources
+        or candidate.technical_assignment_basis_sources
+        or candidate.user_package_basis_sources
+    ):
+        return False
+    left = read_assertion(program.origin_assertions)
+    right = read_assertion(candidate.origin_assertions)
+    return bool(
+        left
+        and right
+        and left.object_key == right.object_key
+        and left.property_key == "program:fire_flow_basis"
+        and right.claim_type == "missing_justification"
+        and right.observations == left.observations[:1]
+        and verified_programmatic_check(program)
+    )
+
+
 def merge_cross_page_findings(
     *,
     page_findings: dict[int, tuple[FindingDraft, ...]],
@@ -1377,6 +1514,15 @@ def merge_cross_page_findings(
             audit.get("disposition") == "supported",
         )
 
+    index = defaultdict(dict)
+
+    def register(finding):
+        for key in _merge_keys(finding):
+            index[key][id(finding)] = finding
+
+    for rows in result.values():
+        for row in rows:
+            register(row)
     primary = {id(row) for row in cross_findings}
     seen_inputs = {}
     for cross in sorted(
@@ -1391,63 +1537,68 @@ def merge_cross_page_findings(
         pages = {source.page for source in cross.document_context_basis_sources}
         duplicates = []
         merge_reasons = {}
-        for findings in result.values():
-            for finding in tuple(findings):
-                selected = set(finding.document_context_source_ids)
-                left = read_assertion(finding.origin_assertions)
-                right = read_assertion(cross.origin_assertions)
-                structured_duplicate = (
-                    left is not None
-                    and right is not None
-                    and same_assertion(left, right)
+        candidates = {}
+        for match_key in _merge_keys(cross):
+            candidates.update(index.get(match_key, {}))
+        for finding in candidates.values():
+            selected = set(finding.document_context_source_ids)
+            left = read_assertion(finding.origin_assertions)
+            right = read_assertion(cross.origin_assertions)
+            structured_duplicate = (
+                left is not None and right is not None and same_assertion(left, right)
+            )
+            subsumed = (
+                left is not None
+                and right is not None
+                and (evidence_audit(cross) or {}).get("disposition") == "supported"
+                and assertion_subsumes(right, left)
+            )
+            requirement_duplicate = _same_requirement_claim(cross, finding)
+            route_duplicate = same_engineering_claim(
+                cross, finding
+            ) or _same_basis_question(cross, finding)
+            # Внутренняя диагностика не поглощает полезный вопрос или подтверждённую запись.
+            if (finding.status == "hypothesis") != (
+                cross.status == "hypothesis"
+            ) and not subsumed:
+                continue
+            if (
+                structured_duplicate
+                or route_duplicate
+                or requirement_duplicate
+                or subsumed
+                or (
+                    finding.category == "document_consistency"
+                    and finding.page in pages
+                    and selected
+                    and selected <= source_ids
+                    and normalize_label(finding.object_ref)
+                    == normalize_label(cross.object_ref)
+                    and normalize_label(finding.comment)
+                    == normalize_label(cross.comment)
+                    and normalize_label(finding.evidence)
+                    == normalize_label(cross.evidence)
                 )
-                subsumed = (
-                    left is not None
-                    and right is not None
-                    and (evidence_audit(cross) or {}).get("disposition") == "supported"
-                    and assertion_subsumes(right, left)
+            ):
+                duplicates.append(finding)
+                merge_reasons[finding.finding_id] = (
+                    "subsumed_by_supported_comparison"
+                    if subsumed
+                    else "same_cross_route_engineering_claim"
+                    if route_duplicate
+                    else "same_verified_requirement_claim"
+                    if requirement_duplicate
+                    else "same_table_total_rule"
+                    if right is not None
+                    and right.verification_rule == "table_total_question"
+                    else "same_engineering_assertion"
                 )
-                requirement_duplicate = _same_requirement_claim(cross, finding)
-                route_duplicate = same_engineering_claim(cross, finding)
-                # Внутренняя диагностика не поглощает полезный вопрос или подтверждённую запись.
-                if (finding.status == "hypothesis") != (
-                    cross.status == "hypothesis"
-                ) and not subsumed:
-                    continue
-                if (
-                    structured_duplicate
-                    or route_duplicate
-                    or requirement_duplicate
-                    or subsumed
-                    or (
-                        finding.category == "document_consistency"
-                        and finding.page in pages
-                        and selected
-                        and selected <= source_ids
-                        and normalize_label(finding.object_ref)
-                        == normalize_label(cross.object_ref)
-                        and normalize_label(finding.comment)
-                        == normalize_label(cross.comment)
-                        and normalize_label(finding.evidence)
-                        == normalize_label(cross.evidence)
-                    )
-                ):
-                    duplicates.append(finding)
-                    merge_reasons[finding.finding_id] = (
-                        "subsumed_by_supported_comparison"
-                        if subsumed
-                        else "same_cross_route_engineering_claim"
-                        if route_duplicate
-                        else "same_verified_requirement_claim"
-                        if requirement_duplicate
-                        else "same_table_total_rule"
-                        if right is not None
-                        and right.verification_rule == "table_total_question"
-                        else "same_engineering_assertion"
-                    )
-                    findings.remove(finding)
+                result[finding.page].remove(finding)
+                for match_key in _merge_keys(finding):
+                    index[match_key].pop(id(finding), None)
         if not duplicates:
             # Одиночная запись не получает новые области или изменённый origin при дедупликации.
+            register(cross)
             result.setdefault(cross.page, []).append(cross)
             continue
         updates = {}
@@ -1663,5 +1814,6 @@ def merge_cross_page_findings(
         merged = replace(
             merged, origin_assertions=compact_origin_history(merged.origin_assertions)
         )
+        register(merged)
         result.setdefault(cross.page, []).append(merged)
     return {page: tuple(findings) for page, findings in result.items()}

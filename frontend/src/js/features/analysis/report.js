@@ -243,7 +243,7 @@ export function normativeSources(
 ) {
   return uniqueSources(
     preferredSourceArray(
-      finding.basis_sources,
+      finding.basis_sources?.filter((row) => row?.source_file || row?.text || row?.atomic_requirement?.document_code),
       finding.normative_sources,
     ),
   );
@@ -568,6 +568,20 @@ function appendNormativeSources(
   finding,
   parent,
 ) {
+  const review = finding.normative_review;
+  if (review) {
+    if (!review.references.length) {
+      appendTextBlock(parent, "Проверка по нормам", [review.label, review.reason].filter(Boolean).join(". "));
+    }
+    for (const label of new Set(review.references.map((ref) => ref.label))) {
+      appendSourceList(parent, label, review.references.filter((ref) => ref.label === label), (ref) => {
+        const citation = createNormativeCitation(ref);
+        citation.textContent = [ref.value, ref.quote].filter(Boolean).join(". ");
+        return citation;
+      });
+    }
+    return;
+  }
   appendSourceList(
     parent,
     "Нормативные источники",
@@ -744,7 +758,7 @@ function appendFinding(
     createElement(
       "span",
       "analysis-result__badge",
-      statusLabel(
+      finding.status_text || statusLabel(
         finding.status,
       ),
     ),
@@ -888,12 +902,18 @@ ${eq.property_name || ""}: проект ${eq.project_value || ""} ${eq.project_u
     finding.basis || " ",
   );
   reviewBasis.dataset.reviewBasisText = "";
-  if (reviewBasis.parentElement) reviewBasis.parentElement.hidden = !finding.basis;
+  if (reviewBasis.parentElement) {
+    reviewBasis.parentElement.hidden = !finding.basis || Boolean(finding.normative_review?.references.length);
+  }
 
-  appendNormativeSources(
-    finding,
-    article,
-  );
+  if (finding.normative_review) {
+    const sources = createElement("div", "");
+    sources.dataset.reviewNormative = finding.normative_review.references.length ? "address" : "status";
+    appendNormativeSources(finding, sources);
+    article.append(sources);
+  } else {
+    appendNormativeSources(finding, article);
+  }
 
   appendTechnicalAssignmentSources(
     finding,
@@ -1169,7 +1189,13 @@ function appendOverview(
     list,
   );
 
-  appendTextBlock(section, "Охват нормативной проверки", normativeCoverageText(payload));
+  appendTextBlock(section, "Охват нормативной проверки", payload.normative_summary || normativeCoverageText(payload));
+  if (payload.normative_summary) {
+    const coverage = createElement("details", "analysis-result__sources");
+    coverage.append(createElement("summary", "", "Охват документа и ограничения"));
+    coverage.append(createElement("p", "", normativeCoverageText(payload)));
+    section.append(coverage);
+  }
 
   if (payload.summary) {
     appendTextBlock(

@@ -35,7 +35,7 @@ from pdrd_document_service.infrastructure.pdf.sidebar import (
 def _marker_spaces(page, regions):
     """На плотной странице ищет светлое поле рядом с каждой отдельной рамкой."""
     boxes = [r for group in regions for r in group]
-    if len({tuple(r) for r in boxes}) <= 6 and all(
+    if len({tuple(box) for box in boxes}) <= 3 and all(
         len(group) <= 3 for group in regions
     ):
         return {}
@@ -51,6 +51,33 @@ def _marker_spaces(page, regions):
             (r.x0, r.y1 + 1),
             (r.x1 - 19, r.y0 - 11),
             (r.x1 - 19, r.y1 + 1),
+            # При заполненном межстрочном промежутке ищем свободный край строки.
+            *(
+                (x, r.y0 + dy)
+                for dy in (0, -5, 5, -10, 10)
+                for gap in (6, 14, 22, 30, 38, 46, 54)
+                for x in (r.x0 - 19 - gap, r.x1 + gap)
+            ),
+            # Вложенные рамки абзаца выходят в одно поле. Оставляем номера на уровне нужной строки.
+            *(
+                (x, y)
+                for y in (r.y0, r.y1 - 10, (r.y0 + r.y1) / 2 - 5)
+                for x in (page.rect.width - 21, 2, page.rect.width - 43, 24, 67, 44)
+            ),
+            *(
+                (x, r.y0 + dy)
+                for dy in (11, -11, 22, -22, 33, -33)
+                for x in (
+                    r.x0 - 21,
+                    r.x1 + 2,
+                    page.rect.width - 21,
+                    2,
+                    page.rect.width - 43,
+                    24,
+                    67,
+                    44,
+                )
+            ),
         ):
             space = fitz.Rect(x, y, x + 19, y + 10)
             if not page.rect.contains(space) or any(
@@ -155,7 +182,7 @@ class _PdfReportWriter:
             x = 0
             line = 0
             for source, rect, point, label in links:
-                width = self._text_width(label, font_size=9.5) + 12
+                width = self._text_width(label, font_size=9.5) + 12 if label else 13
                 if x + width > self._PAGE_WIDTH - 2 * self._MARGIN:
                     line += 1
                     x = 0
@@ -207,13 +234,22 @@ class _PdfReportWriter:
                     previous = line
                 x = self._MARGIN + offset
                 y = self._y - 7
-                self._page.insert_text(
-                    (x, y),
-                    label,
-                    fontname=self._FONT_NAME,
-                    fontsize=9.5,
-                    color=(0.08, 0.3, 0.6),
-                )
+                if label:
+                    self._page.insert_text(
+                        (x, y),
+                        label,
+                        fontname=self._FONT_NAME,
+                        fontsize=9.5,
+                        color=(0.08, 0.3, 0.6),
+                    )
+                else:
+                    # Каждая отметка открывает следующую область той же страницы.
+                    self._page.draw_rect(
+                        fitz.Rect(x + 1, y - 8, x + 9, y),
+                        color=(0.08, 0.3, 0.6),
+                        fill=(0.83, 0.9, 0.98),
+                        width=0.7,
+                    )
                 self._page.insert_link(
                     {
                         "kind": fitz.LINK_GOTO,
@@ -629,13 +665,13 @@ class PyMuPdfAnnotationWriter:
                                     (
                                         f"Стр. {page_number}"
                                         + (
-                                            f" (+{len(visual_regions) - 1})"
+                                            f" ({len(visual_regions)} обл.)"
                                             if len(visual_regions) > 1
                                             else ""
                                         )
                                     )
                                     if i == 0
-                                    else f"·{i + 1}",
+                                    else "",
                                 )
                             )
 

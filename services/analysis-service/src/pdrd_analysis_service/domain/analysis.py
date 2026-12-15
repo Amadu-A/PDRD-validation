@@ -429,6 +429,7 @@ class FindingDraft:
     equipment_documentation_source_ids: tuple[str, ...] = ()
     equipment_documentation_basis_sources: tuple[EquipmentDocumentationSource, ...] = ()
     equipment_details: dict[str, Any] = field(default_factory=dict)
+    normative_query: str = ""
 
     @property
     def source_kinds(self) -> tuple[str, ...]:

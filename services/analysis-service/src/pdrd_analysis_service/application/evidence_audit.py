@@ -336,7 +336,7 @@ def _question(assertion, audit):
         "Уточнить, какое из приведённых значений принято для сопоставленных условий",
     )
     return (
-        f"Для {subject} приведены записи «{prop}»: {values}. {limitation}.",
+        f"Объект «{subject}». Параметр «{prop}». {values}. {limitation}.",
         "Уточнить указанный предмет сравнения по исходной документации; "
         "ошибочность принятого значения пока не доказана.",
     )
@@ -400,7 +400,7 @@ def _audit_finding(finding, *, page_texts, stage):
         finding = replace(
             finding,
             comment=(
-                f"Для {first.identifier} принято {first.property_name}: {first.value_raw} {first.unit_raw}. "
+                f"Объект «{first.identifier}». {first.property_name}: {first.value_raw} {first.unit_raw}. "
                 "Уточнить расчёт и исходные условия, связывающие принятое решение с обоснованием "
                 "в предоставленной части документации."
             ),

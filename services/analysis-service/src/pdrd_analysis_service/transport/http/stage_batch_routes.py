@@ -923,7 +923,11 @@ async def finalize_stage(
         item: FinalizeStageItemRequest,
     ) -> FinalizeResponse:
         return await finalize_findings(
-            request=item.request,
+            request=item.request.model_copy(
+                update={"normative_corpus": request.normative_corpus}
+            )
+            if request.normative_corpus
+            else item.request,
             container=container,
         )
 

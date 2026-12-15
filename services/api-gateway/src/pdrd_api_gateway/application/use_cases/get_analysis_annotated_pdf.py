@@ -9,6 +9,10 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from pdrd_api_gateway.application.normative_display import (
+    coverage_caption,
+    normative_display,
+)
 from pdrd_api_gateway.application.normative_pdf_sources import normative_pdf_fields
 from pdrd_api_gateway.application.ports.analysis_pdf_export import (
     AnalysisAnnotatedPdfDocument,
@@ -351,6 +355,7 @@ class GetAnalysisAnnotatedPdf:
 
         report_findings: list[AnalysisPdfReportFinding] = []
 
+        displays = []
         for finding in raw_findings:
             if not isinstance(finding, dict) or finding.get("status") == "hypothesis":
                 continue
@@ -376,6 +381,8 @@ class GetAnalysisAnnotatedPdf:
 
             located = locations.get((finding_id, page_number)) if finding_id else None
 
+            display = normative_display(finding)
+            displays.append(display)
             fields = cls._finding_fields(
                 finding=finding,
                 located=located,
@@ -384,7 +391,10 @@ class GetAnalysisAnnotatedPdf:
             fields = (
                 *fields,
                 *normative_pdf_fields(
-                    finding.get("basis_sources", []), public_origin=public_origin
+                    (),
+                    public_origin=public_origin,
+                    display=display,
+                    basis=finding.get("basis"),
                 ),
             )
 
@@ -473,7 +483,7 @@ class GetAnalysisAnnotatedPdf:
         report = AnalysisPdfReport(
             title="Инженерная проверка проекта",
             metadata=metadata,
-            summary="",
+            summary=coverage_caption(result, displays),
             findings=tuple(report_findings),
             limitations=display_limitations(
                 result.get("limitations"), result.get("pages")
@@ -611,7 +621,13 @@ class GetAnalysisAnnotatedPdf:
         add(
             fields,
             "Статус",
-            _STATUS_LABELS.get(finding.get("status"), "Требует проверки инженером"),
+            "Подтверждено по проекту"
+            if finding.get("category") == "document_consistency"
+            and finding.get("status") == "confirmed"
+            and not normative_display(finding)
+            else _STATUS_LABELS.get(
+                finding.get("status"), "Требует проверки инженером"
+            ),
         )
         add(fields, "Замечание", text)
         proofs = [finding.get("evidence")]
@@ -628,13 +644,6 @@ class GetAnalysisAnnotatedPdf:
             proofs,
         ):
             add(fields, label, value)
-        if not finding.get("basis_sources"):
-            add(fields, "Нормативное основание", compact_proof(finding.get("basis")))
-            add(
-                fields,
-                "Нормативные источники",
-                cls._source_value(finding.get("normative_sources")),
-            )
         for key, fallback, label in (
             (
                 "technical_assignment_basis_sources",

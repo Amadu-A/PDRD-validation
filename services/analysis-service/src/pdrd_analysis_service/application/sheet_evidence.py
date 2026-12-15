@@ -4,6 +4,7 @@
 
 import re
 from collections import defaultdict
+from decimal import Decimal
 
 from pdrd_analysis_service.application.sheet import Sheet, current_sheet
 
@@ -62,6 +63,154 @@ def _text(sheet, key):
     return sheet.details.get(key, r["text"] if r["quality"] == "read" else "")
 
 
+def _note_gaps(sheet):
+    """Сопоставляет ссылки графы примечаний с нумерацией под той же таблицей."""
+    references = defaultdict(list)
+    definitions = {}
+    tables = set()
+    for key, r in sheet.addresses.items():
+        text = _text(sheet, key).strip()
+        if r.get("table_id") and re.fullmatch(
+            r"прим(?:ечани[ея])?\.?", r.get("header", "").strip(), re.I
+        ):
+            tables.add(r["table_id"])
+            if match := re.fullmatch(r"\((\d{1,3})\)", text):
+                references[int(match[1])].append(key)
+        if r["kind"] in {"note", "body"} and (
+            match := re.match(r"^\((\d{1,3})\)\s*[-–—]\s*\S", text)
+        ):
+            number = int(match[1])
+            if number in definitions:
+                return
+            definitions[number] = key
+    if len(tables) != 1:
+        return
+    for n, keys in references.items():
+        if n not in definitions and n - 1 in definitions and n + 1 in definitions:
+            yield n, [*keys, definitions[n - 1], definitions[n + 1]]
+
+
+def missing_note_text(number):
+    """Не переносит содержание соседней сноски на пропущенный номер."""
+    return (
+        f"В строках таблицы есть ссылка ({number}). В перечне примечаний после ({number - 1}) "
+        f"следует ({number + 1}). Уточнить содержание примечания ({number}) или исправить ссылку."
+    )
+
+
+def verified_note_question(finding):
+    """Заново сверяет номер, обе границы пропуска и текст вопроса по адресным цитатам."""
+    if finding.status != "needs_review":
+        return False
+    for origin in finding.origin_assertions:
+        if origin.get("origin") != "cell_comparison":
+            continue
+        quotes = [
+            o.get("quote", "")
+            for o in origin.get("observations", [])
+            if not o.get("ambiguous")
+        ]
+        if len(quotes) < 3 or not (m := re.fullmatch(r"\((\d{1,3})\)", quotes[0])):
+            continue
+        n = int(m[1])
+        if (
+            finding.comment == missing_note_text(n)
+            and all(q == quotes[0] for q in quotes[:-2])
+            and quotes[-2].startswith(f"({n - 1})")
+            and quotes[-1].startswith(f"({n + 1})")
+        ):
+            return True
+    return False
+
+
+def _duration_vs_frequency(claim, located):
+    """Частота событий без длительности одного события не задаёт суммарное время работы."""
+    if not re.search(
+        r"не соответств|не соглас|несоглас|противореч|несовмест", claim, re.I
+    ):
+        return False
+    rows = defaultdict(dict)
+    for cell in located.values():
+        row = cell.get("row_id")
+        if not row:
+            return False
+        value = cell["text"].strip()
+        if re.fullmatch(r"\d+\s+раз(?:а)?\s+в\s+(?:смену|сутки|день|час)", value, re.I):
+            key = "frequency"
+        elif re.search(
+            r"\bчас(?:ов|а|ы)?\b", cell.get("header") or "", re.I
+        ) and re.fullmatch(r"0[.,]\d+", value):
+            key = "hours"
+        else:
+            return False
+        if key in rows[row]:
+            return False
+        rows[row][key] = value
+    if not rows or any(len(values) != 2 for values in rows.values()):
+        return False
+    if len({(v["frequency"], v["hours"]) for v in rows.values()}) != 1:
+        return False
+    first = next(iter(rows.values()))
+    hours = Decimal(first["hours"].replace(",", "."))
+    seconds = re.findall(r"(\d+(?:[.,]\d+)?)\s*(?:секунд\w*|сек)\b", claim, re.I)
+    return (
+        hours > 0
+        and first["frequency"].casefold() in claim.casefold()
+        and bool(seconds)
+        and all(Decimal(x.replace(",", ".")) == hours * 3600 for x in seconds)
+        and not re.search(
+            r"по формуле|по расч[её]ту|за одно|на одно|длительност\w* (?:одн|цикла)|не менее|не более|л/с|м[³3]",
+            claim,
+            re.I,
+        )
+    )
+
+
+def _reading_conflict(sheet, claim, located):
+    """Проверяет геометрию слова и размерность до интерпретации текста редактором."""
+    if _duration_vs_frequency(claim, located):
+        return "duration_is_not_frequency"
+    if re.search(r"лишн|встав|опечат|посторон|артефакт|попал", claim, re.I):
+        for word in re.findall(r"""[«"'“]([а-яё]{3,})[»"'”]""", claim, re.I):
+            pattern = re.compile(r"\b" + re.escape(word) + r"\b", re.I)
+            roles = {
+                r["kind"] for r in sheet.addresses.values() if pattern.search(r["text"])
+            }
+            if (
+                roles
+                and roles <= {"margin", "stamp"}
+                and any(r["kind"] == "body" for r in located.values())
+            ):
+                return "margin_not_paragraph"
+    if re.search(r"объ[её]м|кубометр|м[³3]", claim, re.I) and re.search(
+        r"час|врем|продолжительность", claim, re.I
+    ):
+        values = [r for r in located.values() if re.fullmatch(r"\d+[,.]\d+", r["text"])]
+        if (
+            values
+            and len(values) == len(located)
+            and all(
+                re.search(r"\bчас(?:ов|а|ы)?\b", r.get("header", ""), re.I)
+                and float(r["text"].replace(",", ".")) > 0
+                and float(r["text"].replace(",", ".")) < 1
+                for r in values
+            )
+            and not re.search(
+                r"расч[её]т показывает|при умножении|не сходится|по формуле",
+                claim,
+                re.I,
+            )
+        ):
+            return "fractional_hours_not_volume"
+    if re.search(r"примечан|сноск", claim, re.I) and re.search(
+        r"отсутств|пропущ|нет |не привед|пропуск|не найден|нумерац", claim, re.I
+    ):
+        for number, keys in _note_gaps(sheet):
+            if f"({number})" in claim and set(keys).intersection(located):
+                return "covered_by_addressed_note_question"
+    return None
+
+
 def check_observations(candidate):
     """Отклоняет ошибку чтения до склейки и после детерминированного восстановления."""
     sheet = current_sheet.get()
@@ -118,6 +267,12 @@ def check_observations(candidate):
     ):
         return "missing_comparison_side"
     claim = candidate.get("comment", "") + " " + candidate.get("evidence", "")
+    if (
+        not external
+        and not candidate.get("__cell")
+        and (reason := _reading_conflict(sheet, claim, located))
+    ):
+        return reason
     if (
         _MARGIN.search(claim)
         and any(
@@ -262,6 +417,16 @@ def cell_questions(sheet: Sheet):
             "user_package_source_ids": [],
             "visual_regions": [],
         }
+
+    for number, keys in _note_gaps(sheet):
+        item = question(missing_note_text(number), keys)
+        item["evidence"] = (
+            f"В графе примечаний указано ({number}). В перечне следуют ({number - 1}) и ({number + 1})."
+        )
+        item["recommendation_draft"] = (
+            "Увязать ссылки в строках с нумерацией примечаний."
+        )
+        yield item
 
     for group in unit_pairs(sheet):
         key, unit, pos, name = group[0]

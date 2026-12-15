@@ -2,6 +2,10 @@
 
 """Чистое преобразование утверждённых замечаний в контракт Document Service."""
 
+from pdrd_api_gateway.application.normative_display import (
+    coverage_caption,
+    normative_display,
+)
 from pdrd_api_gateway.application.normative_pdf_sources import normative_pdf_fields
 from pdrd_api_gateway.application.ports.analysis_pdf_export import (
     AnalysisPdfAnnotation,
@@ -19,10 +23,38 @@ from pdrd_api_gateway.application.report_evidence import (
 )
 
 
-def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
+def reviewed_payload(
+    manifest: ReviewedPdfManifest, *, public_origin: str = "", result=None
+):
     """Сохраняет полный текст; не создаёт карточку для замечания без проверенной области."""
     annotations, findings = [], []
+    result = result or {}
+    originals = {
+        (f.get("finding_id"), f.get("page")): f
+        for f in result.get("findings") or ()
+        if isinstance(f, dict)
+    }
+    displays = []
     for number, row in enumerate(manifest.findings, 1):
+        original = originals.get((row.finding_id, row.page_number), {})
+        # Основание из исходного анализа принадлежит только исходному тезису.
+        unchanged = (
+            row.origin != "manual"
+            and original
+            and " ".join(row.text.split())
+            in {
+                " ".join(text.split())
+                for text in (
+                    original.get("comment") or "",
+                    display_addresses(original.get("comment") or ""),
+                )
+            }
+            and (original.get("basis") or "") == row.normative_basis
+        )
+        display = normative_display(original) if unchanged else None
+        if not original and row.origin != "manual" and row.normative_basis_sources:
+            display = normative_display({"basis_sources": row.normative_basis_sources})
+        displays.append(display)
         pages = sorted(
             {row.page_number, *(location.page for location in row.evidence_locations)}
         )
@@ -41,10 +73,6 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
                 if row.origin == "manual"
                 else "Принято инженером",
             ),
-            AnalysisPdfReportField(
-                "Нормативное основание",
-                row.normative_basis if not row.normative_basis_sources else "",
-            ),
             *(
                 AnalysisPdfReportField(label, value)
                 for label, value in card_support(
@@ -61,7 +89,10 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
                 for line in row.equipment_documentation_basis_sources
             ),
             *normative_pdf_fields(
-                row.normative_basis_sources, public_origin=public_origin
+                (),
+                public_origin=public_origin,
+                display=display,
+                basis=row.normative_basis,
             ),
         )
         fields = tuple(field for field in fields if field.value and field.value.strip())
@@ -105,7 +136,8 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
             AnalysisPdfReportField("Документ", manifest.source_filename),
             AnalysisPdfReportField("Утверждённая редакция", str(manifest.revision)),
         ),
-        summary=f"Принято замечаний: {len(findings)}.",
+        summary=f"Принято замечаний: {len(findings)}. "
+        + coverage_caption(result, displays),
         findings=tuple(findings),
         limitations=(
             "Замечания без подтверждённой области приведены только в текстовом списке.",

@@ -175,7 +175,7 @@ class PyMuPdfReader:
             if annot.info.get("subject") == "PDRD Validation":
                 page.delete_annot(annot)
         spans = shx_spans(page)
-        full_text = native_text(page, spans=spans)
+        full_text = native_text(page, spans=spans, separate_frame=True)
         text = _compact_native_text(full_text)[: self._text_limit].strip()
         specification = (
             extract_specification(page, page_number, full_text)
