@@ -71,7 +71,7 @@ test("панель сохраняет узлы и слушатели; пусто
     });
     const panel = mountFindingList(section);
     panel.selectors.category.value = "marking"; panel.selectors.category.dispatch("change");
-    assert.equal(panel.counter.textContent, "Показано 2 из 4 замечаний");
+    assert.equal(panel.counter.textContent, "Замечания — 2 из 3 · Гипотезы — 0 из 1");
     assert.equal(cards[0].children[0].textContent, "№1 · Вывод");
     assert.equal(cards[2].children[0].textContent, "№2 · Вывод");
     panel.selectors.direction.value = "desc"; panel.selectors.direction.dispatch("change");
@@ -80,10 +80,32 @@ test("панель сохраняет узлы и слушатели; пусто
     assert.equal(cards[2].dataset.findingDiscoveryIndex, "2");
     assert.equal(cards[1].hidden, true); cards[0].click(); assert.equal(cards[0].clicked, true);
     panel.selectors.status.value = "hypothesis"; panel.selectors.status.dispatch("change");
-    assert.equal(panel.counter.textContent, "Показано 0 из 4 замечаний");
+    assert.equal(panel.counter.textContent, "Замечания — 0 из 3 · Гипотезы — 0 из 1");
     collect(section).find((node) => node.className === "analysis-result__finding-reset").click();
-    assert.equal(panel.counter.textContent, "Показано 4 из 4 замечаний");
+    assert.equal(panel.counter.textContent, "Замечания — 3 из 3 · Гипотезы — 1 из 1");
     assert.ok(cards.every((card) => !card.hidden && card.listeners.get("click").length === 1));
+  } finally { restore(); }
+});
+
+test("гипотезы остаются доступными и не увеличивают число нумерованных замечаний", () => {
+  const restore = environment();
+  try {
+    const section = new FakeElement();
+    const add = (status) => {
+      const card = new FakeElement("article");
+      card.dataset = { findingReportCard: "", findingStatus: status };
+      section.append(card);
+    };
+    add("confirmed");
+    for (let i = 0; i < 23; i++) add("needs_review");
+    const panel = mountFindingList(section);
+    assert.equal(panel.counter.textContent, "Замечания — 24 из 24");
+    for (let i = 0; i < 7; i++) add("hypothesis");
+    panel.refresh();
+    assert.equal(panel.counter.textContent, "Замечания — 24 из 24 · Гипотезы — 7 из 7");
+    panel.selectors.status.value = "hypothesis"; panel.selectors.status.dispatch("change");
+    assert.equal(panel.counter.textContent, "Замечания — 0 из 24 · Гипотезы — 7 из 7");
+    assert.equal(panel.list.children.filter((card) => !card.hidden).length, 7);
   } finally { restore(); }
 });
 

@@ -96,7 +96,10 @@ export function mountFindingList(section, report = null) {
     const visibleNodes = new Set(visible.map((entry) => entry.node));
     for (const entry of entries) { entry.node.hidden = !visibleNodes.has(entry.node); }
     for (const entry of [...visible, ...entries.filter((item) => !visibleNodes.has(item.node))]) list.append(entry.node);
-    counter.textContent = `Показано ${visible.length} из ${entries.length} замечаний`;
+    const hypotheses = entries.filter(({ status }) => status === "hypothesis").length;
+    const shownHypotheses = visible.filter(({ status }) => status === "hypothesis").length;
+    counter.textContent = `Замечания — ${visible.length - shownHypotheses} из ${entries.length - hypotheses}`
+      + (hypotheses ? ` · Гипотезы — ${shownHypotheses} из ${hypotheses}` : "");
     empty.hidden = visible.length > 0;
   }
   refreshers.set(section, refresh); refresh();
