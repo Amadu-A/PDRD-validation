@@ -107,6 +107,8 @@ def observe_vision_call(function):
             profile.calls.append(
                 {
                     "stage": kwargs.get("stage"),
+                    "finish_reason": getattr(metrics, "done_reason", None),
+                    "images": int(bool(kwargs.get("image_bytes"))),
                     "wall_ms": wall,
                     "context_bytes": len(str(kwargs.get("prompt", "")).encode("utf-8")),
                     "schema_bytes": len(

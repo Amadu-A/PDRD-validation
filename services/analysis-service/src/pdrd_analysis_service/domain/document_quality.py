@@ -555,13 +555,19 @@ def _document_codes(result, mentions, pages):
         for page, text, codes in manifests:
             if base + "-С" in codes:
                 role_codes.add(base)
+                excerpt = _manifest_excerpt(text, base + "-С")
                 result[page].append(
                     _fact(
                         page,
                         "document_part_role_reference",
                         "Текстовая часть",
-                        text,
+                        excerpt,
                         identifier=base,
+                        source_fragments=[
+                            {"page": page, "text": part}
+                            for part in excerpt.splitlines()
+                            if part.strip()
+                        ],
                     )
                 )
     for page, code, quote, box in mentions:
@@ -594,6 +600,17 @@ def _document_codes(result, mentions, pages):
             result[page].append(
                 _fact(page, "document_part_role", code, quote, regions=(box,))
             )
+
+
+def _manifest_excerpt(text, designation):
+    """Сохраняет точные заголовки и шифр для повторной проверки без соседних строк."""
+    fragments = [re.search(r"обозначение\s+наименование", text, re.I)]
+    fragments.extend(
+        re.search(rf"^[ \t]*{name}\s+часть[ \t]*$", text, re.I | re.M)
+        for name in ("Текстовая", "Графическая")
+    )
+    fragments.append(re.search(re.escape(designation), text))
+    return "\n".join(match[0].strip() for match in fragments if match)
 
 
 def _separate_part_headings(text):
@@ -821,18 +838,24 @@ def quality_checks(observations):
             continue
         references = groups.get(("document_part_role_reference", code), ())
         if references:
-            for member in members:
-                result.append(
-                    EngineeringCheck(
-                        "document_quality",
-                        "needs_review",
-                        code,
-                        "document_part_role",
-                        (member, references[0]),
-                        "document_part_role_requires_review",
-                        {},
-                    )
+            # В пределах одного документа это один вопрос о составе тома.
+            # Сохраняем каждое физическое поле и каждую ссылку на состав.
+            def addresses(items):
+                """Упорядочивает исходные вхождения, в том числе повтор страницы."""
+                unique = {(item.page, item.fact_id): item for item in items}
+                return tuple(unique[key] for key in sorted(unique))
+
+            result.append(
+                EngineeringCheck(
+                    "document_quality",
+                    "needs_review",
+                    code,
+                    "document_part_role",
+                    (*addresses(members), *addresses(references)),
+                    "document_part_role_requires_review",
+                    {},
                 )
+            )
     if anchors:
         for item in groups.get(("instruction_scope", "scope"), ()):
             if _OTHER_SCOPE.search(item.fact.value_raw):

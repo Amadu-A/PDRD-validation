@@ -113,3 +113,56 @@ def test_export_pins_server_revision_and_does_not_accept_report_body(
     assert "r7." in response.headers["content-disposition"]
     builder.execute.assert_awaited_once_with(job_id=job_id, revision=7)
     assert export.await_args.args[0] is proposal
+
+
+def test_complete_bundle_streams_automatic_pdf_for_requested_revision(monkeypatch):
+    """Настоящий обработчик ZIP привязывает PDF анализа к завершённому EQ той же работы."""
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    from pdrd_api_gateway.transport.http import project_bundle
+
+    job_id = uuid4()
+    proposal = {
+        "job_id": str(job_id),
+        "revision": 7,
+        "search": {"status": "completed"},
+        "report": {"positions": []},
+    }
+    builder = SimpleNamespace(execute=AsyncMock(return_value=proposal))
+    monkeypatch.setattr(
+        project_bundle, "build_equipment_update", lambda container: builder
+    )
+    monkeypatch.setattr(
+        project_bundle.HttpEquipmentExport,
+        "report_pdf",
+        AsyncMock(return_value=b"%PDF-table"),
+    )
+    annotated = SimpleNamespace(
+        execute=AsyncMock(
+            return_value=SimpleNamespace(content=b"%PDF-auto", file_name="test.pdf")
+        )
+    )
+    container = SimpleNamespace(
+        settings=Settings(_env_file=None),
+        get_analysis_job=SimpleNamespace(
+            execute=AsyncMock(return_value=SimpleNamespace(document_id=uuid4()))
+        ),
+        get_analysis_annotated_pdf=annotated,
+    )
+    app = FastAPI()
+    app.include_router(equipment_search.router)
+    app.dependency_overrides[get_container] = lambda: container
+    url = f"/api/v1/analyses/{job_id}/equipment-search/documents.zip?include_report=true&revision=7"
+    with TestClient(app) as client:
+        response = client.get(url)
+        assert (
+            response.status_code == 200
+            and response.headers["content-type"] == "application/zip"
+        )
+        assert "no-store" in response.headers["cache-control"]
+        with ZipFile(BytesIO(response.content)) as archive:
+            assert archive.read("report.pdf") == b"%PDF-auto"
+        annotated.execute.assert_awaited_once_with(job_id=job_id)
+        proposal["revision"] = 8
+        assert client.get(url).status_code == 409

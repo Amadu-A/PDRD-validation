@@ -6,6 +6,7 @@ from collections import defaultdict
 from dataclasses import asdict, replace
 from typing import Any
 
+from pdrd_analysis_service.application.candidate_trace import trace_candidate
 from pdrd_analysis_service.application.engineering_program import (
     equipment_proof_comment,
 )
@@ -45,8 +46,44 @@ _PROPERTY_LABELS = {
 }
 
 
+def equipment_search_inputs(pages: list[dict]) -> list[dict]:
+    """Готовит для EQ только признаки изделия без цитат, шифров и координат проекта."""
+    result = []
+    for item in build_inventory(pages):
+        if not item.model or any(
+            len(value) > 200
+            for value in (item.model, item.manufacturer, item.variant, item.article)
+        ):
+            continue
+        properties = dict.fromkeys(
+            name
+            for occurrence in item.occurrences
+            if occurrence.link_status == "confirmed"
+            for parameter in occurrence.parameters
+            if 0 < len(name := str(parameter.get("property_name") or "").strip()) <= 80
+        )
+        result.append(
+            {
+                "manufacturer": item.manufacturer,
+                "model": item.model,
+                "variant": item.variant,
+                "article": item.article,
+                "variant_kind": item.variant_kind,
+                "item_type": item.item_type,
+                "name": item.search_name[:200],
+                "reference": item.search_reference[:100],
+                "manufacturer_status": item.manufacturer_status,
+                "model_status": item.model_status,
+                "status": item.status,
+                "confidence": item.confidence,
+                "properties": list(properties)[:8],
+            }
+        )
+    return result
+
+
 def _finding_query(item: InventoryItem, comparison: Comparison, page_type: str) -> str:
-    """Готовит предметный запрос N/E, сохраняя неоднозначность EQ сравнения."""
+    """Готовит предметный запрос к опыту, сохраняя неоднозначность EQ сравнения."""
     property_label = _PROPERTY_LABELS.get(
         comparison.property_name, comparison.property_name
     )
@@ -183,22 +220,41 @@ def compare_equipment_stage(
                 f"Документация для {item.manufacturer} {item.model} не подтверждена."
             )
             continue
-        if any(
-            document.get(field)
-            and equipment_key(
-                str(document.get("manufacturer") or item.manufacturer),
-                str(document.get("model") or item.model),
-                str(document.get("variant") or ""),
-            )[index]
-            != equipment_key(item.manufacturer, item.model, item.variant)[index]
-            for index, field in enumerate(("manufacturer", "model", "variant"))
-        ) or (
-            item.search_reference
-            and equipment_key(
-                "", "", "", reference=str(document.get("reference") or "")
-            )[2]
-            != equipment_key("", "", "", reference=item.search_reference)[2]
+        article_conflict = (
+            bool(item.article)
+            and equipment_key("", "", "", item.article)[2]
+            != equipment_key("", "", "", str(document.get("article") or ""))[2]
+        )
+        if (
+            article_conflict
+            or any(
+                document.get(field)
+                and equipment_key(
+                    str(document.get("manufacturer") or item.manufacturer),
+                    str(document.get("model") or item.model),
+                    str(document.get("variant") or ""),
+                )[index]
+                != equipment_key(item.manufacturer, item.model, item.variant)[index]
+                for index, field in enumerate(("manufacturer", "model", "variant"))
+            )
+            or (
+                item.search_reference
+                and equipment_key(
+                    "", "", "", reference=str(document.get("reference") or "")
+                )[2]
+                != equipment_key("", "", "", reference=item.search_reference)[2]
+            )
         ):
+            reason_code = "article_mismatch" if article_conflict else "model_mismatch"
+            row.update(
+                status="needs_identification",
+                reason_code=reason_code,
+                reason="Не подтверждено исполнение или артикул изделия.",
+                facts=[],
+                document=None,
+            )
+            for part in row["occurrences"]:
+                part.update(status="not_checked", reason_code=reason_code)
             diagnostics.append(
                 {
                     "manufacturer": item.manufacturer,
@@ -397,6 +453,11 @@ def compare_equipment_stage(
                     "origin_assertions": [
                         {
                             "origin": "equipment_program_check",
+                            "normative_property": _PROPERTY_LABELS.get(
+                                comparison.property_name, comparison.property_name
+                            ),
+                            "occurrence_id": comparison.occurrence_id,
+                            "product_id": item.product_id,
                             "item": asdict(item),
                             "facts": [asdict(fact) for fact in facts],
                             "candidate_id": comparison.candidate_id,
@@ -448,6 +509,32 @@ def compare_equipment_stage(
             "verified_documents",
         )
     }
+    for model in models:
+        for part in model.get("occurrences", []):
+            trace_candidate(
+                "equipment_comparison",
+                part["occurrence_id"],
+                page=part["page"],
+                product_id=model["product_id"],
+                decision=part["status"],
+                reason=part["reason_code"]
+                if part["reason_code"]
+                in {
+                    "identity_uncertain",
+                    "project_properties_missing",
+                    "property_match",
+                    "property_mismatch",
+                    "article_mismatch",
+                    "model_mismatch",
+                    "facts_unavailable",
+                    "source_unverified",
+                    "document_not_found",
+                    "revision_ambiguous",
+                    "conditions_not_comparable",
+                }
+                else "see_equipment_report",
+                link_status=part["link_status"],
+            )
     return {
         "specification": specification_report(pages),
         "models": models,

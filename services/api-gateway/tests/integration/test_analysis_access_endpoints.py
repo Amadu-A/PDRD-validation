@@ -36,7 +36,15 @@ class Result:
 
     async def execute(self, *, job_id: UUID) -> dict[str, object]:
         """Возвращает минимальный JSON результата."""
-        return {"job_id": str(job_id), "findings": []}
+        return {
+            "job_id": str(job_id),
+            "findings": [
+                {
+                    "finding_id": "f",
+                    "evidence_locations": [{"text": "цитата", "page": 1}],
+                }
+            ],
+        }
 
 
 class Submit:
@@ -147,6 +155,30 @@ def test_middleware_binds_guest_owner_and_department(
             )
             for suffix in ("report.pdf", "documents.zip")
         ]
+        denied_eq_exports.extend(
+            [
+                client.get(
+                    f"/api/v1/analyses/{guest.id}/equipment-search/documents.zip?revision=1&include_report=true"
+                ),
+                client.get(f"/api/v1/analyses/{guest.id}/result?evidence_index=0"),
+            ]
+        )
+        headers = {"X-PDRD-Analysis-Access": token, "X-PDRD-Report-View": "compact"}
+        compact = client.get(f"/api/v1/analyses/{guest.id}/result", headers=headers)
+        detail = client.get(
+            f"/api/v1/analyses/{guest.id}/result?evidence_index=0", headers=headers
+        )
+        assert compact.status_code == 200 and "цитата" not in compact.text
+        assert (
+            detail.status_code == 200
+            and detail.json()["locations"][0]["text"] == "цитата"
+        )
+        assert (
+            client.get(
+                f"/api/v1/analyses/{guest.id}/result?evidence_index=1", headers=headers
+            ).status_code
+            == 404
+        )
         client.cookies.set("pdrd_session", "invalid")
         invalid_cookie = client.get(
             f"/api/v1/analyses/{guest.id}/result",

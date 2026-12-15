@@ -476,3 +476,33 @@ async def test_next_model_cannot_restart_exhausted_search_budget() -> None:
     assert first.status == "not_found"
     assert second.status == "incomplete" and "бюджет" in second.warning
     assert len(search.queries) == 2
+
+
+async def test_three_html_pages_including_misleading_pdf_extensions():
+    """Четвёртая попытка не начинается, даже если HTML назван паспортом PDF."""
+    from pdrd_equipment_search_service.application.search_budget import (
+        EquipmentSearchBudget,
+    )
+
+    class HtmlDownloader:
+        calls = 0
+
+        async def download(self, url, **kwargs):
+            self.calls += 1
+            return DownloadedDocument(
+                f"<html>Товар {self.calls}</html>".encode(), url, "text/html"
+            )
+
+    catalog = Catalog(
+        sources={
+            "meanwell.com": SourceDomain(
+                "MEAN WELL", "meanwell.com", SourceStatus.TRUSTED
+            )
+        }
+    )
+    hits = tuple(SearchHit(f"https://meanwell.com/file{i}.pdf") for i in range(4))
+    budget = EquipmentSearchBudget(6, 8)
+    loader = HtmlDownloader()
+    resolver = ResolveEquipment(catalog, Search(hits), loader, Inspector(False))
+    result = await resolver.execute(IDENTITY, search_budget=budget)
+    assert not result.document and loader.calls == 3 and budget.pages_remaining == 0

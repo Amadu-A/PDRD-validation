@@ -13,6 +13,7 @@ from pdrd_api_gateway.application.ports.equipment_updates import (
 from pdrd_api_gateway.application.ports.review import ReviewRequestError
 from pdrd_api_gateway.application.use_cases.get_analysis_result import GetAnalysisResult
 from pdrd_api_gateway.core.observability import log_execution_time
+from pdrd_api_gateway.domain.equipment_bundle import bundle_status
 
 
 def inventory_pages(inventory: list[dict]) -> list[dict]:
@@ -23,7 +24,20 @@ def inventory_pages(inventory: list[dict]) -> list[dict]:
         for occurrence in item.get("occurrences", []):
             page = int(occurrence.get("page") or 0)
             if page > 0:
-                pages[page].append({**identity, **occurrence})
+                raw = occurrence.get("original_identity") or {}
+                pages[page].append(
+                    {
+                        **identity,
+                        **occurrence,
+                        **raw,
+                        "confidence": occurrence.get(
+                            "recognition_confidence", identity.get("confidence", 0)
+                        ),
+                        "status": "needs_review"
+                        if occurrence.get("link_status") == "candidate"
+                        else raw.get("status", identity.get("status")),
+                    }
+                )
     return [
         {"page_number": page, "facts": {"equipment_identities": rows}}
         for page, rows in sorted(pages.items())
@@ -68,6 +82,7 @@ class BuildEquipmentUpdate:
             "job_id": str(job_id),
             "revision": int(search.get("revision") or 0),
             "search": search,
+            "bundle_status": bundle_status(search),
             "report": report,
             "comparison_version": "equipment-comparison-v2",
             "findings": [

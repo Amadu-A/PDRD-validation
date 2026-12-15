@@ -56,6 +56,28 @@ from pdrd_analysis_service.domain.specification_facts import (
 )
 
 
+def _outside_table(record, boxes):
+    """Исключает только позиции, все области которых целиком внутри прочитанной таблицы."""
+    regions = record.get("visual_regions") or ()
+
+    def inside(area, box):
+        return all(
+            isinstance(obj, dict)
+            and all(
+                isinstance(obj.get(key), (int, float))
+                for key in ("x_min", "y_min", "x_max", "y_max")
+            )
+            for obj in (area, box)
+        ) and (
+            box["x_min"] <= area["x_min"] <= area["x_max"] <= box["x_max"]
+            and box["y_min"] <= area["y_min"] <= area["y_max"] <= box["y_max"]
+        )
+
+    return not regions or not all(
+        any(inside(area, box) for box in boxes) for area in regions
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class UnderstandPage:
     """Получает факты листа без поиска нарушений."""
@@ -325,7 +347,10 @@ class UnderstandPage:
             prompt_suffix = instruction("understanding.non_table") + json.dumps(
                 content.get("table_regions", []), ensure_ascii=False
             )
-        max_equipment = 40 if use_equipment_web_search and not tabular else 0
+        mixed = tabular and bool(
+            content.get("requires_vision") or content.get("outside_text")
+        )
+        max_equipment = 40 if use_equipment_web_search and (not tabular or mixed) else 0
         max_graphical_targets = (
             self.max_graphical_crops if self.image_cropper is not None else 0
         )
@@ -408,7 +433,20 @@ class UnderstandPage:
                 limit=6,
             ),
             equipment_identities=(
-                table_equipment_records(specification, page_number)
+                (
+                    *table_equipment_records(specification, page_number),
+                    *(
+                        tuple(
+                            row
+                            for row in ground_equipment_records(
+                                payload.get("equipment_identities", []), extracted_text
+                            )
+                            if _outside_table(row, content.get("table_regions") or ())
+                        )
+                        if mixed
+                        else ()
+                    ),
+                )
                 if tabular and use_equipment_web_search
                 else ground_equipment_records(
                     payload.get("equipment_identities", []), extracted_text

@@ -8,7 +8,8 @@
  * на физической странице источника.
  */
 
-import { findingSourceDescription, preferredSourceArray, findingPageLabel, findingPages, focusDocumentEvidence, equipmentSnapshotUrl, normativeRequirementDescription } from "./finding-provenance.js";
+import { getFindingEvidence } from "./api.js";
+import { evidenceGroups, safeExternalSourceUrl, findingSourceDescription, preferredSourceArray, findingPageLabel, findingPages, focusDocumentEvidence, equipmentSnapshotUrl, normativeRequirementDescription } from "./finding-provenance.js";
 import { mountFindingList, CATEGORY_LABELS, SEVERITY_LABELS, DECISION_LABELS } from "./finding-list.js";
 import {
   sourceModeLabel,
@@ -703,7 +704,7 @@ function appendFinding(
   const recommendation = (
     finding.recommendation
     || finding.recommendation_draft
-    || "Не указана."
+    || ""
   );
 
   const article = createElement(
@@ -776,10 +777,13 @@ function appendFinding(
   decision.dataset.findingReviewLabel = ""; badges.append(decision);
   const navigation = createElement("div", "analysis-result__finding-navigation");
   const pages = findingPages(finding, page);
-  for (const number of pages) {
-    const link = createElement("a", "analysis-result__evidence-link", pages.length === 1 ? "Показать на листе" : `Показать на листе ${number}`);
-    link.href = `#analysis-page-${number}`; focusDocumentEvidence(link, finding.finding_id, number); navigation.append(link);
-  }
+  const openPage = (parent, number, label) => {
+    const link = createElement("a", "analysis-result__evidence-link", label);
+    link.href = "#analysis-page-" + number;
+    focusDocumentEvidence(link, finding.finding_id, number);
+    parent.append(link);
+  };
+  openPage(navigation, pages[0] ?? page, "Открыть стр. " + (pages[0] ?? page));
   article.append(navigation);
 
   appendTextBlock(
@@ -801,45 +805,44 @@ function appendFinding(
   );
   reviewText.dataset.reviewText = "";
 
-  appendTextBlock(article, "Происхождение и подтверждение", findingSourceDescription(finding));
-
-  appendTextBlock(
-    article,
-    "Основание на листе",
-    finding.evidence,
-  );
-
-  const evidenceLocations = Array.isArray(finding.evidence_locations)
-    ? finding.evidence_locations : [];
-  if (evidenceLocations.length) {
-    const details = createElement("div", "analysis-result__evidence-pages");
-    details.append(createElement("strong", "", "Страницы доказательств:"));
-    evidenceLocations.forEach((location) => {
-      const pageNumber = Number(location?.page);
-      if (!Number.isInteger(pageNumber) || pageNumber < 1) return;
-      const link = createElement("a", "analysis-result__evidence-link");
-      link.href = "#analysis-page-" + pageNumber;
-      link.append(document.createTextNode(
-        "Страница " + pageNumber + ": " + String(location.text ?? "")
-      ));
-      focusDocumentEvidence(link, finding.finding_id, pageNumber);
-      details.append(link);
-    });
-    article.append(details);
-  }
-
-  const documentSources = Array.isArray(finding.document_context_basis_sources) ? finding.document_context_basis_sources : [];
-  if (documentSources.length) {
-    const details = createElement("details", "analysis-result__sources");
-    details.append(createElement("summary", "", `Контекст проверяемого PDF [D] (${documentSources.length})`));
-    for (const source of documentSources) {
-      const link = createElement("a", "analysis-result__evidence-link");
-      link.href = `#analysis-page-${source.page}`;
-      link.textContent = `${source.source_id} · Страница ${source.page}: ${source.evidence_text || source.text || ""}`;
-      focusDocumentEvidence(link, finding.finding_id, source.page);
-      details.append(link);
+  if (finding.conclusion_origin) appendTextBlock(article, "Вывод", finding.conclusion_origin);
+  const details = createElement("details", "analysis-result__sources");
+  details.append(createElement("summary", "", "Источники и все страницы (" + pages.length + ")"));
+  let state = "idle";
+  details.addEventListener("toggle", async () => {
+    if (!details.open || state !== "idle") return;
+    state = "loading";
+    const body = createElement("div", "analysis-result__evidence-pages");
+    details.append(body);
+    try {
+      const data = Number.isInteger(finding.evidence_index) && jobId
+        ? await getFindingEvidence(jobId, finding.evidence_index)
+        : { finding_id: finding.finding_id, locations: finding.document_context_basis_sources?.length
+          ? finding.document_context_basis_sources : finding.evidence_locations, evidence: finding.evidence };
+      if (data.finding_id !== finding.finding_id) throw new Error("Редакция изменилась");
+      if (Number.isInteger(finding.evidence_index) || pages.length > 2 || !finding.document_context_basis_sources?.length) {
+        for (const number of pages) openPage(body, number, "PDF " + number + " ");
+      }
+      const groups = evidenceGroups(data.locations ?? []);
+      for (const group of groups) {
+        const label = findingPageLabel({ page: group.pages[0], evidence_locations: group.pages.map((p) => ({ page: p })) });
+        appendTextBlock(body, label, group.text);
+      }
+      if (!groups.length && data.evidence !== comment) appendTextBlock(body, "Основание на листе", data.evidence);
+      if (Number.isInteger(finding.evidence_index)) appendTextBlock(body, "Происхождение и подтверждение", findingSourceDescription(finding));
+      state = "loaded";
+    } catch {
+      body.textContent = "Не удалось открыть источники. Сверните и повторите.";
+      details.addEventListener("toggle", () => { body.remove(); state = "idle"; }, { once: true });
     }
-    article.append(details);
+  });
+  navigation.append(details);
+  if (!Number.isInteger(finding.evidence_index)) {
+    // Старый ответ уже содержит данные и не требует отдельного запроса.
+    appendTextBlock(article, "Происхождение и подтверждение", findingSourceDescription(finding));
+    if (pages.length <= 2 && finding.document_context_basis_sources?.length) {
+      for (const number of pages) openPage(details, number, "PDF " + number);
+    }
   }
 
   const equipmentSources = Array.isArray(finding.equipment_documentation_basis_sources)
@@ -850,7 +853,7 @@ function appendFinding(
     for (const source of equipmentSources) {
       const row = createElement("div", "analysis-result__source-item");
       const label = `${source.manufacturer || ""} ${source.model || ""} · ревизия ${source.document_revision || "не указана"} · стр. ${source.page || "?"} · ${source.trust_status || "unknown"}: ${source.snippet || ""}`;
-      const url = String(source.source_url || "");
+      const url = safeExternalSourceUrl(source.source_url) || "";
       if (/^https?:\/\//i.test(url)) {
         const link = createElement("a", "analysis-result__source-link", label);
         link.href = url;
@@ -882,9 +885,10 @@ ${eq.property_name || ""}: проект ${eq.project_value || ""} ${eq.project_u
   const reviewBasis = appendTextBlock(
     article,
     "Нормативное основание",
-    finding.basis || "Не указано.",
+    finding.basis || " ",
   );
   reviewBasis.dataset.reviewBasisText = "";
+  if (reviewBasis.parentElement) reviewBasis.parentElement.hidden = !finding.basis;
 
   appendNormativeSources(
     finding,
@@ -911,42 +915,6 @@ ${eq.property_name || ""}: проект ${eq.project_value || ""} ${eq.project_u
     "Рекомендация",
     recommendation,
   );
-
-  const origins = Array.isArray(finding.origin_assertions)
-    ? finding.origin_assertions
-    : [];
-  if (origins.length) {
-    const details = createElement("details", "analysis-result__hypotheses is-hidden");
-    details.append(createElement(
-      "summary",
-      "analysis-result__hypotheses-summary",
-      `Исходные утверждения VLM (${origins.length})`,
-    ));
-    origins.forEach((origin, originIndex) => {
-      const item = createElement("div", "analysis-result__hypothesis");
-      item.append(createElement("strong", "", `${originIndex + 1}. ${origin.comment ?? ""}`));
-      appendTextBlock(item, "Основание", origin.evidence);
-      appendTextBlock(item, "N/T/U ID", [
-        ...(origin.normative_source_ids ?? []),
-        ...(origin.technical_assignment_source_ids ?? []),
-        ...(origin.user_package_source_ids ?? []),
-      ].join(", "));
-      appendTextBlock(item, "Области VLM", JSON.stringify(origin.visual_regions ?? []));
-      details.append(item);
-    });
-    article.append(details);
-  }
-
-  if (
-    finding.confidence !== null
-    && finding.confidence !== undefined
-  ) {
-    appendTextBlock(
-      article,
-      "Уверенность",
-      finding.confidence,
-    );
-  }
 
   const feedback = createElement("p", "analysis-result__review-feedback"); feedback.dataset.reviewFeedback = "";
   const history = createElement("details", "analysis-result__review-history");

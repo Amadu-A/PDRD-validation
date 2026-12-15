@@ -3,6 +3,7 @@
 """PyMuPDF writer реальных PDF annotations и append-only отчёта."""
 
 import math
+import re
 
 import fitz
 
@@ -53,6 +54,7 @@ class _PdfReportWriter:
     def append(
         self,
         report: PdfTextReport,
+        targets: dict | None = None,
     ) -> None:
         """Добавляет полный текстовый report в конец документа."""
         self._new_page()
@@ -96,6 +98,37 @@ class _PdfReportWriter:
 
         for finding in report.findings:
             self._highlight = finding.origin == "manual"
+            match = re.match(r"№\s*(\d+)", finding.title)
+            links = (targets or {}).get(int(match[1]), []) if match else []
+            # Небольшой вопрос и первые переходы остаются рядом, длинный текст не обрезается.
+            lines = sum(
+                len(
+                    list(
+                        self._wrap(
+                            f"{field.label}: {field.value}",
+                            font_size=9.5,
+                            available_width=self._PAGE_WIDTH - 2 * self._MARGIN,
+                        )
+                    )
+                )
+                for field in finding.fields
+            )
+            height = (
+                24
+                + lines * 13.3
+                + 2.5 * len(finding.fields)
+                + 18 * math.ceil(len(links) / 10)
+            )
+            if (
+                self._y
+                + min(
+                    height,
+                    80 if height > self._PAGE_HEIGHT - 2 * self._MARGIN else height,
+                )
+                > self._PAGE_HEIGHT - self._MARGIN
+            ):
+                self._new_page()
+            anchor = (self._page.number, fitz.Point(self._MARGIN, self._y - 16))
             self._write(
                 finding.title,
                 font_size=11.0,
@@ -107,6 +140,37 @@ class _PdfReportWriter:
                     field,
                 )
 
+            for index, (source, rect, point, label) in enumerate(links):
+                if index % 10 == 0:
+                    if self._y + 18 > self._PAGE_HEIGHT - self._MARGIN:
+                        self._new_page()
+                    self._y += 18
+                x = self._MARGIN + 50 * (index % 10)
+                y = self._y - 7
+                self._page.insert_text(
+                    (x, y),
+                    label,
+                    fontname=self._FONT_NAME,
+                    fontsize=8,
+                    color=(0.08, 0.3, 0.6),
+                )
+                self._page.insert_link(
+                    {
+                        "kind": fitz.LINK_GOTO,
+                        "from": fitz.Rect(x, y - 10, x + 48, y + 3),
+                        "page": source,
+                        "to": point,
+                    }
+                )
+                if rect is not None:
+                    self._document[source].insert_link(
+                        {
+                            "kind": fitz.LINK_GOTO,
+                            "from": rect,
+                            "page": anchor[0],
+                            "to": anchor[1],
+                        }
+                    )
             self._y += 6.0
         self._highlight = False
 
@@ -437,7 +501,8 @@ class PyMuPdfAnnotationWriter:
                         page_number=annotation.page_number,
                     )
                     by_page.setdefault(annotation.page_number, []).append(annotation)
-                for page_number, page_annotations in by_page.items():
+                targets = {}
+                for page_number, page_annotations in sorted(by_page.items()):
                     operation = "resolve_geometry"
                     page = document[page_number - 1]
                     original_rect = fitz.Rect(page.rect)
@@ -483,6 +548,23 @@ class PyMuPdfAnnotationWriter:
                             card=card,
                         )
 
+                        for i, area in enumerate(visual_regions or [original_rect]):
+                            targets.setdefault(annotation.number, []).append(
+                                (
+                                    page_number - 1,
+                                    self._visual_rect_to_annotation(
+                                        page=page, rect=card.rect
+                                    )
+                                    if i == 0
+                                    else None,
+                                    self._visual_rect_to_annotation(
+                                        page=page, rect=area
+                                    ).tl,
+                                    f"PDF {page_number}"
+                                    + (f".{i + 1}" if len(visual_regions) > 1 else ""),
+                                )
+                            )
+
                 operation = "append_report"
                 page_number = None
                 report_font = fitz.Font(
@@ -494,9 +576,7 @@ class PyMuPdfAnnotationWriter:
                     font=report_font,
                 )
 
-                report_writer.append(
-                    report,
-                )
+                report_writer.append(report, targets)
 
                 operation = "serialize_pdf"
                 result = document.tobytes(

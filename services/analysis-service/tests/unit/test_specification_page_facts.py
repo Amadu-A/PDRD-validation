@@ -130,13 +130,24 @@ async def test_mixed_page_only_generates_non_table_facts_and_discards_same_row_c
             "labels": [],
             "normative_queries": [],
             "document_facts": [asdict(duplicate), asdict(outside)],
+            "equipment_identities": [
+                {
+                    "model": "EX-100",
+                    "equipment_type": "Вентилятор",
+                    "visual_regions": list(outside.visual_regions),
+                },
+                {
+                    "model": "DUP-1",
+                    "visual_regions": [source["page_content"]["table_regions"][0]],
+                },
+            ],
         },
         metrics(),
     )
     provider.generate_json.side_effect = None
     facts, result = await understand(provider, source)
     request = provider.generate_json.await_args.kwargs
-    assert "equipment_identities" not in request["schema"]["properties"]
+    assert "equipment_identities" in request["schema"]["properties"]
     assert "specification_rows" not in request["schema"]["properties"]
     assert "specification_notes" not in request["schema"]["properties"]
     assert "document_facts" in request["schema"]["properties"]
@@ -150,7 +161,8 @@ async def test_mixed_page_only_generates_non_table_facts_and_discards_same_row_c
         len(facts.document_facts) == len(specification_document_facts(source, 25)) + 1
     )
     assert facts.document_facts[-1].identifier == "V1"
-    assert len(facts.equipment_identities) == 65 and "V1" in facts.objects
+    assert len(facts.equipment_identities) == 66 and "V1" in facts.objects
+    assert facts.equipment_identities[-1]["model"] == "EX-100"
     assert result.as_dict()["understanding"]["vlm_facts"] == 1
 
 

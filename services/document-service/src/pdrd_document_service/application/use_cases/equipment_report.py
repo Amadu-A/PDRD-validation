@@ -94,6 +94,8 @@ class ExportEquipmentReport:
                     row.get("reason", "Нет доказанных данных для сравнения."),
                 ),
             ]
+            if doc.get("file"):
+                fields.append(PdfReportField("Паспорт в комплекте", doc["file"]))
             if doc:
                 fields.extend(
                     (
@@ -151,7 +153,12 @@ class ExportEquipmentReport:
                     PdfReportField("Задание", job_id),
                     PdfReportField("Версия EQ", str(revision)),
                 ),
-                f"Проверено позиций: {len(rows)}. "
+                (
+                    "Неполная проверка оборудования. "
+                    if any(row.get("bundle_status") == "partial" for row in rows)
+                    else ""
+                )
+                + f"Позиций в отчёте — {len(rows)}. "
                 "Наличие ссылки и разрешение сайта не доказывают применимость документа.",
                 tuple(findings),
                 (

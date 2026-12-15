@@ -264,7 +264,10 @@ export function createReviewController({
       // Полный текст остаётся актуальным после правки и серверного восстановления.
       const tooltipText = view.tooltipText;
       if (tooltipText) tooltipText.textContent = entry.text;
-      if (view.basisText) view.basisText.textContent = entry.normativeSection || "Не указано.";
+      if (view.basisText) {
+        view.basisText.textContent = entry.normativeSection || "";
+        if (view.basisText.parentElement) view.basisText.parentElement.hidden = !entry.normativeSection;
+      }
 
       view.item.dataset.reviewDecision = entry.decision;
       view.item.dataset.reviewOrigin = entry.origin;

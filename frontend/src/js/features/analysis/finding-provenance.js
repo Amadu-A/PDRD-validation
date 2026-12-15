@@ -67,7 +67,14 @@ export function findingPages(finding, fallback = 1) {
 /** Русская подпись для отчёта и карточек. */
 export function findingPageLabel(finding, fallback = 1) {
   const pages = findingPages(finding, fallback);
-  return `${pages.length > 1 ? "Страницы" : "Страница"} ${pages.join(", ")}`;
+  if (pages.length < 3) return (pages.length > 1 ? "Страницы " : "Страница ") + pages.join(", ");
+  const ranges = [];
+  for (const n of pages) {
+    const last = ranges.at(-1);
+    if (last && last[1] + 1 === n) last[1] = n;
+    else ranges.push([n, n]);
+  }
+  return "PDF " + ranges.map(([a, b]) => a === b ? String(a) : a + "–" + b).join(", ");
 }
 
 /** Переходит к странице и подсвечивает сохранённые области этого замечания. */
@@ -196,4 +203,18 @@ export function equipmentSnapshotUrl(jobId, sourceId) {
       || !/^EQ-[0-9a-f]{32}$/i.test(source)) return null;
   return "/api/v1/analyses/" + encodeURIComponent(job)
     + "/equipment-documents/" + encodeURIComponent(source);
+}
+
+
+/** Объединяет одинаковые цитаты в одной редакции, сохраняя физические адреса. */
+export function evidenceGroups(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const text = String(row?.text || row?.evidence_text || "").trim();
+    if (!text || !Number.isInteger(Number(row.page)) || Number(row.page) < 1) continue;
+    const key = JSON.stringify([row.document_id, row.source_sha256, row.revision, row.scope, text]);
+    if (!groups.has(key)) groups.set(key, { text, pages: new Set() });
+    groups.get(key).pages.add(Number(row.page));
+  }
+  return [...groups.values()].map(({ text, pages }) => ({ text, pages: [...pages].sort((a, b) => a - b) }));
 }

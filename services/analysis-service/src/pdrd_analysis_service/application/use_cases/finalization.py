@@ -133,6 +133,10 @@ def _dedupe_normative_sources(
             key = (
                 "point_id",
                 source.point_id,
+                str(source.document_id or ""),
+                str(source.source_sha256 or ""),
+                str((source.atomic_requirement or {}).get("generation_id", "")),
+                str((source.atomic_requirement or {}).get("requirement_id", "")),
             )
         else:
             key = (
@@ -147,7 +151,7 @@ def _dedupe_normative_sources(
                 str(
                     source.chunk_index or "",
                 ),
-                source.text[:120],
+                source.text,
             )
 
         if key in seen:
@@ -1494,9 +1498,40 @@ class FinalizeFindings:
                 )
             )
         else:
-            # Backward-compatible fallback для старых fake responses
-            # и возможного in-flight legacy ответа.
             selected_normative = finding.basis_sources
+
+        # Редактор не является валидатором уже вычисленного доказательства.
+        protected = bool(finding.basis_sources) and verified_programmatic_check(finding)
+        if protected:
+            selected_normative = finding.basis_sources
+        kept_ids = {source.source_id for source in selected_normative}
+        transitions = [
+            {
+                "source_id": source.source_id,
+                "requirement_id": (source.atomic_requirement or {}).get(
+                    "requirement_id"
+                ),
+                "stage": "finalization",
+                "decision": "retained" if source.source_id in kept_ids else "rejected",
+                "reason": "verified_program"
+                if protected and source.source_id in kept_ids
+                else "editor_selection"
+                if source.source_id in kept_ids
+                else "not_selected_as_proof",
+            }
+            for source in available_normative.values()
+        ]
+        if "normative_source_ids" in item:
+            transitions.extend(
+                {
+                    "source_id": sid,
+                    "stage": "finalization",
+                    "decision": "rejected",
+                    "reason": "outside_allowed_pool",
+                }
+                for sid in requested_normative_ids
+                if sid not in available_normative
+            )
 
         comment = str(
             item.get(
@@ -1569,7 +1604,7 @@ class FinalizeFindings:
             if not has_customer_basis and finding.category != "document_consistency":
                 normalized_status = "needs_review"
 
-        if _is_protected_factual_review(finding):
+        if protected or _is_protected_factual_review(finding):
             comment = finding.comment
             recommendation = _fallback_recommendation(finding)
 
@@ -1577,6 +1612,7 @@ class FinalizeFindings:
             *finding.origin_assertions,
             {
                 "origin": "finalization_model_output",
+                "normative_transitions": transitions,
                 "finding_id": finding.finding_id,
                 "item": dict(item),
             },

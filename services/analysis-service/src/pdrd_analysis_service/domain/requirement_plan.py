@@ -299,6 +299,16 @@ def build_requirement_plan(
 ) -> tuple[RequirementRecord, ...]:
     """Формирует проверки каждого переданного положения независимо от списка модельных замечаний."""
     records = []
+    facts_by_property = {}
+    for item in facts:
+        facts_by_property.setdefault(
+            _property_family(item.fact.property_name), []
+        ).append(item)
+    first_source = {}
+    ambiguous_ids = set()
+    for source in sources:
+        if first_source.setdefault(source.source_id, source) != source:
+            ambiguous_ids.add(source.source_id)
     for source in sources:
         atomic = getattr(source, "atomic_requirement", None)
         currency, currency_evidence = (
@@ -486,12 +496,8 @@ def build_requirement_plan(
                     ].strip()
                 related = tuple(
                     item
-                    for item in facts
+                    for item in facts_by_property.get(_property_family(prop), ())
                     if _subject_matches(context, item)
-                    and (
-                        _property_family(item.fact.property_name)
-                        == _property_family(prop)
-                    )
                 )
                 groups = {}
                 for observed in related:
@@ -637,10 +643,7 @@ def build_requirement_plan(
                             )
                         )
                         continue
-                    if sum(
-                        other.source_id == source.source_id and other != source
-                        for other in sources
-                    ):
+                    if source.source_id in ambiguous_ids:
                         records.append(
                             replace(record, reason_code="ambiguous_source_identifier")
                         )
@@ -822,6 +825,9 @@ def build_requirement_plan(
 def _conflicting_pairs(records):
     """Сопоставляет границы только одного объекта, свойства, режима и размерности."""
     minimum = {"не менее", ">=", "≥"}
+    customers = [record for record in records if record.source_kind in {"T", "U"}]
+    if not customers:
+        return
     for normative in records:
         if (
             normative.source_kind != "N"
@@ -830,7 +836,7 @@ def _conflicting_pairs(records):
             or normative.rule != "numeric_bound"
         ):
             continue
-        for customer in records:
+        for customer in customers:
             if (
                 customer.source_kind not in {"T", "U"}
                 or customer.applicability != "applicable"

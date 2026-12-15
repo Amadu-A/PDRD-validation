@@ -630,3 +630,56 @@ async def test_fifty_grouped_queries_use_one_embedding_batch() -> None:
             51,
         )
     )
+
+
+def test_exact_clause_requires_document_revision_and_explicit_clause_address():
+    """Похожие номера, разные редакции, две нормы и обратная запись ссылки."""
+    from pdrd_knowledge_service.domain.normative_references import explicit_references
+
+    assert explicit_references(
+        "СП 8.13130.2020, п. 6.1 и п. 9.2 ГОСТ Р 21.101–2026"
+    ) == (("СП 8.13130.2020", "6.1"), ("ГОСТ Р 21.101-2026", "9.2"))
+    for partial in ("п. 5.2", "СП 8.13130, п. 5.2", "СП 8.13130.2020 расход 5.2 л/с"):
+        assert not explicit_references(partial)
+
+
+async def test_exact_candidates_pinned_to_selection_and_only_addressed_query():
+    """Запрошенный пункт дополняет векторный результат и не объявляется доказательством."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from ..atomic_normative_support import document
+    from ..unit.test_normative_batch_resilience import atomic_rows
+
+    doc = document()
+    row = next(r for r in atomic_rows() if r.clause == "5.1").as_dict()
+    assert row["clause"] == "5.1"
+    lookup = AsyncMock(return_value=[row, dict(row, edition="2024")])
+    data = SimpleNamespace(
+        sections=SimpleNamespace(get=AsyncMock(return_value=True)),
+        documents=SimpleNamespace(list_by_ids=AsyncMock(return_value=[doc])),
+        requirements=SimpleNamespace(find_clauses=lookup),
+    )
+    uow = MagicMock()
+    uow.__aenter__.return_value = data
+    use_case = replace(
+        _use_case(
+            embedding=RecordingEmbeddingProvider(), vector_store=RecordingVectorStore()
+        ),
+        unit_of_work_factory=lambda: uow,
+    )
+    exact = "п. 5.1 СП 99.13330.2026"
+    result = await use_case.execute_grouped(
+        [exact, "Соответствие сигнализации", exact],
+        section_id=doc.section_id,
+        document_ids=[doc.document_id],
+    )
+    lookup.assert_awaited_once_with(
+        doc.section_id, (doc.document_id,), (("СП 99.13330.2026", "5.1"),), 12
+    )
+    assert result[0] == result[2]
+    first = result[0].sources[0]
+    assert first.score == 0 and first.source_sha256 == doc.sha256 and first.page == 1
+    assert first.point_id == row["point_id"]
+    assert all(item.point_id != first.point_id for item in result[1].sources)

@@ -242,17 +242,10 @@ function findingsForPage(
     page,
   );
 
+  // Гипотезы скрыты на чертеже, но сохраняют свою позицию в общем списке.
   return payload.findings
-    .filter((finding) => finding.status !== "hypothesis")
-    .map(
-      (
-        finding,
-        findingIndex,
-      ) => ({
-        finding,
-        findingIndex,
-      }),
-    )
+    .map((finding, findingIndex) => ({ finding, findingIndex }))
+    .filter(({ finding }) => finding.status !== "hypothesis")
     .filter(
       ({
         finding,
@@ -659,9 +652,10 @@ function createFindingDetailControl(
   const reviewBasis = appendDetailField(
     tooltip,
     "Нормативное основание",
-    finding.basis || "Не указано.",
+    finding.basis || "—",
   );
   reviewBasis.dataset.reviewTooltipBasis = "";
+  if (reviewBasis.parentElement) reviewBasis.parentElement.hidden = !finding.basis;
 
   appendDetailField(
     tooltip,
@@ -804,7 +798,7 @@ function appendFindingLinks(parent, finding, dependencies) {
     sourcesBlock.append(wrapper);
   }
   const documentPages = new Set();
-  for (const source of finding.document_context_basis_sources ?? []) {
+  for (const source of (finding.document_context_basis_sources ?? []).slice(0, 2)) {
     const page = normalizedPage(source?.page);
     if (page === null || documentPages.has(page)) continue;
     documentPages.add(page);

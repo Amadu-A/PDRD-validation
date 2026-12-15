@@ -25,6 +25,10 @@ from pdrd_knowledge_service.domain.normative_catalog import (
     CatalogArea,
     IndexingStatus,
 )
+from pdrd_knowledge_service.domain.normative_references import (
+    clause_candidates,
+    explicit_references,
+)
 from pdrd_knowledge_service.domain.search import (
     NormativeSearchResult,
     NormativeSearchScope,
@@ -356,11 +360,44 @@ class SearchNormative:
             )
         )
 
+        groups_by_query = {
+            query: self._merge_points((points,))
+            for query, points in groups_by_query.items()
+        }
+        # Ограничиваем поиск текущей выборкой N. Пользовательские пакеты и опыт не смешиваем.
+        if scope is not None and expected_area is CatalogArea.NORMATIVE:
+            plans = {query: explicit_references(query) for query in unique_queries}
+            references = tuple(
+                dict.fromkeys(pair for pairs in plans.values() for pair in pairs)
+            )
+            if references:
+                async with self.unit_of_work_factory() as uow:
+                    clauses = await uow.requirements.find_clauses(
+                        scope.section_id,
+                        scope.document_ids,
+                        references,
+                        self.max_sources,
+                    )
+                indexed = clause_candidates(clauses, str(scope.section_id))
+                for query, pairs in plans.items():
+                    direct = [
+                        point for pair in pairs for point in indexed.get(pair, ())
+                    ]
+                    if direct:
+                        # Векторный score не присваивается адресному совпадению.
+                        groups_by_query[query] = direct + groups_by_query[query]
+                logger.info(
+                    "normative_exact references=%d matched=%d rows=%d",
+                    len(references),
+                    len(indexed),
+                    len(clauses),
+                )
+
         results = tuple(
             NormativeSearchResult(
                 queries=(query,),
                 sources=self._build_sources(
-                    points=self._merge_points((groups_by_query[query],)),
+                    points=groups_by_query[query][: self.max_sources],
                     source_prefix=source_prefix,
                 ),
                 embedding_model=self.embedding_model,

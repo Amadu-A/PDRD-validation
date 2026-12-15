@@ -38,7 +38,22 @@ def public_url(url: str) -> str:
 
 def candidate_id(url: str) -> str:
     """Возвращает устойчивый ID без сохранения секретов URL в открытом журнале."""
-    return "EQC-" + sha256(public_url(url).encode()).hexdigest()[:24]
+    return "EQC-" + url_fingerprint(url)[:24]
+
+
+def url_fingerprint(url: str) -> str:
+    """Убирает фрагмент, метки рекламы и различия регистра узла для бюджета поиска."""
+    parsed = urlsplit(public_url(url))
+    query = sorted(
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.lower().startswith("utm_") and key.lower() not in ("gclid", "yclid")
+    )
+    host = parsed.netloc.lower().removesuffix(
+        ":443" if parsed.scheme == "https" else ":80"
+    )
+    stable = urlunsplit((parsed.scheme, host, parsed.path or "/", urlencode(query), ""))
+    return sha256(stable.encode()).hexdigest()
 
 
 def search_queries(

@@ -2,6 +2,8 @@
 
 """Полный корпус, самостоятельная проверка без модельных findings и защита доказательств."""
 
+import hashlib
+import json
 from dataclasses import replace
 from uuid import UUID
 
@@ -249,6 +251,33 @@ async def test_independent_requirement_reaches_candidate_and_revalidates_without
         assert not verified_programmatic_check(
             replace(finding, comment="Произвольный вывод без доказательства")
         )
+        from pdrd_analysis_service.application.use_cases.finalization import (
+            FinalizeFindings,
+        )
+
+        for item in (
+            {},
+            {"normative_source_ids": []},
+            {"normative_source_ids": ["N-fake"]},
+        ):
+            edited = FinalizeFindings._build_final(
+                finding=finding,
+                item=item,
+                available_experience=(),
+                normative_candidates=(),
+                guard_normative_free_text=True,
+            )
+            assert edited.basis_sources == finding.basis_sources
+            trace = next(
+                o["normative_transitions"]
+                for o in edited.origin_assertions
+                if o["origin"] == "finalization_model_output"
+            )
+            assert any(
+                r.get("requirement_id") == row["requirement_id"]
+                and r["decision"] == "retained"
+                for r in trace
+            )
 
 
 @pytest.mark.parametrize(
@@ -709,3 +738,94 @@ async def test_classification_condition_uses_same_building_and_correct_property(
         check_cancellation=no_cancel,
     )
     assert len(result.findings) == 1 and verified_programmatic_check(result.findings[0])
+
+
+async def test_verified_corpus_copy_rechecks_scope_and_date_on_cache_hit():
+    """Кеш проверенного поколения не разрешает доступ и не разделяет изменяемые строки."""
+    rows = [requirement(), requirement()]
+    rows[1]["requirement_id"] += "-2"
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(
+            json.dumps(
+                {k: v for k, v in row.items() if k != "normative_status"},
+                ensure_ascii=False,
+                sort_keys=True,
+            ).encode()
+            + b"\n"
+        )
+    offsets = []
+    permitted = True
+
+    def respond(request):
+        if request.url.path.endswith("/documents"):
+            return httpx.Response(
+                200,
+                json=[{"document_id": DOC, "section_id": SECTION}] if permitted else [],
+            )
+        offset = int(request.url.params["offset"])
+        offsets.append(offset)
+        return httpx.Response(
+            200,
+            json={
+                "document_id": DOC,
+                "generation_id": GENERATION,
+                "state": "ready",
+                "source_sha256": "a" * 64,
+                "extractor_version": "normative-native-v1",
+                "status_evidence": [],
+                "count": 2,
+                "offset": offset,
+                "next_offset": 1 if not offset else None,
+                "requirements": [rows[offset]],
+                "manifest": {"requirements_digest": digest.hexdigest()},
+            },
+        )
+
+    reader = HttpNormativeRequirementsReader(
+        "http://knowledge.test", transport=httpx.MockTransport(respond)
+    )
+
+    async def load(day=DAY):
+        return await reader.load(
+            section_id=SECTION,
+            document_id=DOC,
+            generation_id=None,
+            assessed_on=day,
+            check_cancellation=no_cancel,
+        )
+
+    first = await load()
+    first.requirements[1]["text"] = "Изменение только в задании"
+    assert (await load()).requirements[1]["text"] == rows[1]["text"]
+    assert offsets == [0, 1, 0]
+    await load("2026-10-21")
+    assert offsets == [0, 1, 0, 0, 1]
+    permitted = False
+    with pytest.raises(
+        NormativeRequirementsUnavailable, match="document_outside_selected_section"
+    ):
+        await load()
+
+
+def test_indexed_corpus_round_trip_preserves_strings_numbers_and_revision_boundaries():
+    """Длинная статья хранится один раз, строки с индексами не становятся числами."""
+    from pdrd_analysis_service.infrastructure.normative_requirements import (
+        _restore_snapshot,
+    )
+
+    text = "Состав таблицы. " * 2500
+    rows = [
+        {
+            "text": text,
+            "values": [str(i), i, "001", True, None, 4.1, "$ref"],
+            "revision": i,
+        }
+        for i in range(60)
+    ]
+    reader = HttpNormativeRequirementsReader("http://knowledge.test")
+    reader._remember("test", rows)
+    restored = _restore_snapshot(reader._versions["test"])
+    assert restored == tuple(rows)
+    assert restored[0]["text"] is restored[-1]["text"]
+    assert restored[0]["values"] is not restored[1]["values"]

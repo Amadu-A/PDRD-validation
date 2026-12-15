@@ -1277,7 +1277,16 @@ def merge_cross_page_findings(
             audit.get("disposition") == "supported",
         )
 
-    for cross in sorted((*structured, *cross_findings), key=strength):
+    primary = {id(row) for row in cross_findings}
+    seen_inputs = {}
+    for cross in sorted(
+        (*structured, *cross_findings),
+        key=lambda x: (*strength(x), id(x) in primary, -x.page, x.finding_id),
+    ):
+        key = (cross.page, cross.finding_id)
+        if seen_inputs.get(key) == cross:
+            continue
+        seen_inputs[key] = cross
         source_ids = set(cross.document_context_source_ids)
         pages = {source.page for source in cross.document_context_basis_sources}
         duplicates = []
@@ -1446,36 +1455,52 @@ def merge_cross_page_findings(
                 for item in duplicates
             ),
         )
-        evidence = []
+        locations = {}
         for item in (cross, *duplicates):
-            locations = list(item.evidence_locations)
+            for location in item.evidence_locations:
+                # Полная идентичность включает редакцию, знак, единицы, якорь и геометрию.
+                address = json.dumps(location, sort_keys=True, ensure_ascii=False)
+                locations.setdefault(address, location)
             if item.visual_regions:
-                locations.append(
-                    {
-                        "page": item.page,
-                        "source_id": item.finding_id,
-                        "text": item.evidence,
-                        "visual_regions": [
-                            region.as_dict() for region in item.visual_regions
-                        ],
-                    }
+                # Сводный текст карточки не является физической цитатой.
+                pointer = {
+                    "page": item.page,
+                    "source_id": item.finding_id,
+                    "text": "",
+                    "visual_regions": [
+                        region.as_dict() for region in item.visual_regions
+                    ],
+                }
+                locations.setdefault(
+                    json.dumps(pointer, sort_keys=True, ensure_ascii=False), pointer
                 )
-            for location in locations:
-                if location not in evidence:
-                    evidence.append(location)
+        evidence = tuple(
+            sorted(
+                locations.values(),
+                key=lambda row: (
+                    row.get("page") != cross.page,
+                    row.get("page") or 0,
+                    str(row.get("source_id", "")),
+                ),
+            )
+        )
         merged = replace(
             cross,
             **updates,
-            evidence="; ".join(
-                dict.fromkeys(
-                    item.evidence for item in (cross, *duplicates) if item.evidence
-                )
-            ),
             origin_assertions=origins,
-            evidence_locations=tuple(evidence),
-            basis="\n".join(
-                dict.fromkeys(item.basis for item in (cross, *duplicates) if item.basis)
-            ),
+            evidence_locations=evidence,
+        )
+        logging.getLogger(__name__).info(
+            "evidence_merge finding_id=%s page=%d inputs=%d locations=%d pages=%d "
+            "quotes=%d basis_bytes=%d evidence_bytes=%d",
+            cross.finding_id,
+            cross.page,
+            len(duplicates) + 1,
+            len(evidence),
+            len({row.get("page") for row in evidence}),
+            len({row.get("text") for row in evidence if row.get("text")}),
+            len(merged.basis.encode()),
+            len(merged.evidence.encode()),
         )
         assertion = read_assertion(cross.origin_assertions)
         for duplicate in duplicates:

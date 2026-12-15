@@ -298,7 +298,8 @@ def test_pdf_workflow_has_finding_local_normative_enrichment() -> None:
         prepare_parameters["jsCode"],
     )
 
-    assert "finding.experience_query" in prepare_code
+    assert "finding.experience_query" not in prepare_code
+    assert "property_key" in prepare_code and "conditions" in prepare_code
 
     assert "normative_query_items" in prepare_code
 

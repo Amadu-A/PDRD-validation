@@ -3,11 +3,14 @@
 """Независимый проход от полного атомарного корпуса к фактам всего документа."""
 
 import asyncio
+import logging
 import re
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import lru_cache
 
 from pdrd_analysis_service.application.engineering_program import (
     program_findings,
@@ -32,6 +35,25 @@ from pdrd_analysis_service.domain.physical_identity import valid_box
 from pdrd_analysis_service.domain.project_dependencies import (
     explicit_project_dependencies,
 )
+
+_FAMILIES = (
+    "гидрант",
+    "резервуар",
+    "насос",
+    "труб",
+    "котельн",
+    "здани",
+    "сооруж",
+    "склад",
+    "фланц",
+    "грунт",
+)
+
+
+@lru_cache(maxsize=2048)
+def _object_family(subject: str):
+    """Переиспользует классификацию термина, сохраняя неизвестные классы для полной проверки."""
+    return next((word for word in _FAMILIES if word in subject), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +88,8 @@ class IndependentNormativeReview:
         check_cancellation: Callable[[], Awaitable[None]],
     ) -> IndependentNormativeResult:
         """Список предварительных findings намеренно не входит во входной контракт."""
+        started = time.perf_counter()
+        read_seconds = 0.0
         day = assessed_on or datetime.now(UTC).date().isoformat()
         sources, manifests, unavailable, selection, atomic_sources = [], [], [], [], []
         facts, texts = [], {}
@@ -112,8 +136,13 @@ class IndependentNormativeReview:
                         ),
                     )
                 )
+        anchors_by_family = {
+            word: [i for i, t in observed if word in t] for word in _FAMILIES
+        }
+        unbound = []
         for normative_id in sorted(set(document_ids)):
             await check_cancellation()
+            reading = time.perf_counter()
             try:
                 document = await self.reader.load(
                     section_id=section_id,
@@ -131,27 +160,15 @@ class IndependentNormativeReview:
                     }
                 )
                 continue
+            finally:
+                read_seconds += time.perf_counter() - reading
             manifests.append({"document_id": normative_id, **document.manifest})
             for row in document.requirements:
                 atomic_sources.append(row)
                 # Отсутствие признака объекта не доказывает неприменимость общей нормы.
                 subject = normalize_label(row.get("object_type", ""))
-                families = (
-                    "гидрант",
-                    "резервуар",
-                    "насос",
-                    "труб",
-                    "котельн",
-                    "здани",
-                    "сооруж",
-                    "склад",
-                    "фланц",
-                    "грунт",
-                )
-                family = next((word for word in families if word in subject), None)
-                anchors = [
-                    fact_id for fact_id, text in observed if family and family in text
-                ]
+                family = _object_family(subject)
+                anchors = anchors_by_family.get(family, unbound)
                 relevant = family is None or family in project or bool(anchors)
                 reason = (
                     "project_object_class_observed"
@@ -224,7 +241,9 @@ class IndependentNormativeReview:
             findings = program_findings(report, normative=tuple(sources))
             return report, findings
 
+        evaluating = time.perf_counter()
         report, findings = await asyncio.to_thread(evaluate)
+        evaluated = time.perf_counter()
         await check_cancellation()
         diagnostics = {
             **(report.requirement_plan or {}),
@@ -346,6 +365,20 @@ class IndependentNormativeReview:
                 source_ids({"applicability_unknown"}) & selected_ids
             ),
         }
+        logging.getLogger(__name__).info(
+            "nfirst_profile document_id=%s documents=%d unavailable=%d requirements=%d facts=%d checks=%d "
+            "read_ms=%.1f prepare_ms=%.1f evaluate_ms=%.1f total_ms=%.1f",
+            document_id,
+            len(manifests),
+            len(unavailable),
+            len(selection),
+            len(facts),
+            len(checks),
+            read_seconds * 1000,
+            (evaluating - started - read_seconds) * 1000,
+            (evaluated - evaluating) * 1000,
+            (time.perf_counter() - started) * 1000,
+        )
         return IndependentNormativeResult(
             tuple(
                 replace(finding, finding_id="n-first-" + finding.finding_id)

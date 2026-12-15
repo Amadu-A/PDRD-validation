@@ -14,6 +14,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -36,6 +37,10 @@ from pdrd_api_gateway.application.ports.normative_protocol import (
 from pdrd_api_gateway.application.ports.pdf_selection import (
     InvalidPdfSelectionError,
     PdfSelectionUnavailableError,
+)
+from pdrd_api_gateway.application.report_evidence import (
+    evidence_details,
+    report_summary,
 )
 from pdrd_api_gateway.application.use_cases.get_analysis_job import (
     GetAnalysisJob,
@@ -650,6 +655,8 @@ async def get_analysis_result(
             get_container,
         ),
     ],
+    report_view: Annotated[str, Header(alias="X-PDRD-Report-View")] = "",
+    evidence_index: Annotated[int | None, Query(ge=0)] = None,
 ) -> dict[
     str,
     Any,
@@ -660,9 +667,15 @@ async def get_analysis_result(
     )
 
     try:
-        return await use_case.execute(
-            job_id=job_id,
-        )
+        result = await use_case.execute(job_id=job_id)
+        if evidence_index is not None:
+            rows = result.get("findings") or []
+            if evidence_index >= len(rows) or not isinstance(
+                rows[evidence_index], dict
+            ):
+                raise HTTPException(404, "Замечание не найдено.")
+            return evidence_details(rows[evidence_index])
+        return report_summary(result) if report_view == "compact" else result
 
     except AnalysisResultJobNotFoundError as error:
         raise HTTPException(

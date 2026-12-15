@@ -26,9 +26,22 @@ def protocol_archive(
 ):
     """Хранит одинаковые значения один раз; идентичность документа/редакции не склеивается."""
     nodes = {}
+    containers = {}
+    texts = {}
 
     def encode(value):
         """Типизированные узлы исключают конфликт ссылок с исходными ключами JSON."""
+        # Действуют только во время кодирования одной неизменяемой проекции.
+        # Вместе с id храним сам объект, в том числе для временных пустых корней.
+        if isinstance(value, (dict, list, tuple)):
+            prior = containers.get(id(value))
+            if prior is not None:
+                return {"$ref": prior[1]}
+        elif isinstance(value, str) and len(value) > 160:
+            if value in texts:
+                return {"$ref": texts[value]}
+        else:
+            return value
         if isinstance(value, dict):
             kind, payload = (
                 "object",
@@ -36,13 +49,15 @@ def protocol_archive(
             )
         elif isinstance(value, (list, tuple)):
             kind, payload = "array", [encode(child) for child in value]
-        elif isinstance(value, str) and len(value) > 160:
-            kind, payload = "text", value
         else:
-            return value
+            kind, payload = "text", value
         node = {"kind": kind, "value": payload}
         key = hashlib.sha256(canonical_json(node)).hexdigest()
         nodes.setdefault(key, {"id": key, **node})
+        if kind == "text":
+            texts[value] = key
+        else:
+            containers[id(value)] = (value, key)
         return {"$ref": key}
 
     roots = {

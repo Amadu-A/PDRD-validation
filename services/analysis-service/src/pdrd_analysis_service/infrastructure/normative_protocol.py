@@ -4,6 +4,7 @@
 
 import asyncio
 import hashlib
+import logging
 from dataclasses import dataclass
 
 import httpx
@@ -27,6 +28,12 @@ class HttpNormativeProtocolWriter:
         """Не повторяет GPU-работу; при обрыве безопасно повторяется только текущая часть."""
         raw = await asyncio.to_thread(canonical_json, archive)
         protocol_id = hashlib.sha256(raw).hexdigest()
+        logging.getLogger(__name__).info(
+            "nfirst_upload document_id=%s sha256=%s bytes=%s",
+            archive["document_id"],
+            protocol_id,
+            len(raw),
+        )
         path = f"/internal/v1/analysis-artifacts/{archive['document_id']}/normative-protocols/{protocol_id}"
         part_bytes = 256 * 1024
         manifest = {

@@ -29,6 +29,11 @@ from pdrd_api_gateway.application.ports.analysis_visualization_cache import (
 from pdrd_api_gateway.application.ports.artifacts import (
     AnalysisArtifactStore,
 )
+from pdrd_api_gateway.application.report_evidence import (
+    conclusion_origin,
+    document_quotes,
+    page_ranges,
+)
 from pdrd_api_gateway.application.use_cases.get_analysis_job import (
     GetAnalysisJob,
 )
@@ -344,20 +349,10 @@ class GetAnalysisAnnotatedPdf:
 
         report_findings: list[AnalysisPdfReportFinding] = []
 
-        valid_findings = [
-            finding
-            for finding in raw_findings
-            if isinstance(
-                finding,
-                dict,
-            )
-            and finding.get("status") != "hypothesis"
-        ]
-
-        for index, finding in enumerate(
-            valid_findings,
-            start=1,
-        ):
+        # Номер в исходном списке общий для отчёта, рамок интерфейса и PDF.
+        for index, finding in enumerate(raw_findings, start=1):
+            if not isinstance(finding, dict) or finding.get("status") == "hypothesis":
+                continue
             page_number = (
                 cls._normalize_page(
                     finding.get(
@@ -402,8 +397,11 @@ class GetAnalysisAnnotatedPdf:
                     ),
                 }
             )
-            page_label = ("Страницы " if len(pages) > 1 else "Страница ") + ", ".join(
-                map(str, pages)
+            page_label = (
+                "PDF " + page_ranges(pages)
+                if len(pages) > 2
+                else ("Страницы " if len(pages) > 1 else "Страница ")
+                + ", ".join(map(str, pages))
             )
             report_findings.append(
                 AnalysisPdfReportFinding(
@@ -425,8 +423,12 @@ class GetAnalysisAnnotatedPdf:
                     number=index,
                     finding_id=annotation_finding_id,
                     page_number=annotation_page_number,
-                    title=cls._annotation_card_text(finding),
-                    content=cls._annotation_content(fields),
+                    title=cls._annotation_card_text(finding)
+                    if len(pages) == 1
+                    else f"К замечанию №{index} в отчёте",
+                    content=cls._annotation_content(fields)
+                    if len(pages) == 1
+                    else f"№{index}",
                     regions=annotation_regions,
                 )
             )
@@ -448,8 +450,8 @@ class GetAnalysisAnnotatedPdf:
                             number=index,
                             finding_id=annotation_finding_id,
                             page_number=evidence_page,
-                            title=cls._annotation_card_text(finding),
-                            content=cls._annotation_content(fields),
+                            title=f"К замечанию №{index} в отчёте",
+                            content=f"№{index}",
                             regions=secondary.regions if secondary else (),
                         )
                     )
@@ -460,9 +462,7 @@ class GetAnalysisAnnotatedPdf:
             source_mode=source_mode,
             pdf_file_name=pdf_file_name,
             cad_file_name=cad_file_name,
-            findings_count=len(
-                valid_findings,
-            ),
+            findings_count=len(report_findings),
         )
 
         limitations = result.get(
@@ -695,16 +695,15 @@ class GetAnalysisAnnotatedPdf:
         cls._append_field(
             fields, "Источники", " ".join(f"[{kind}]" for kind in kinds) or "Инженерное"
         )
-        cls._append_field(
-            fields,
-            "Контекст проверяемого PDF",
-            "\n".join(
-                f"{source.get('source_id', '')}, стр. {source.get('page', '')}: "
-                f"{source.get('evidence_text') or source.get('text', '')}"
-                for source in finding.get("document_context_basis_sources", [])
-                if isinstance(source, dict)
-            ),
+        cls._append_field(fields, "Вывод", conclusion_origin(finding))
+        quotes = document_quotes(finding.get("document_context_basis_sources") or ())
+        volume_role = any(
+            (entry.get("check") or {}).get("property_key") == "document_part_role"
+            for entry in finding.get("origin_assertions", [])
+            if isinstance(entry, dict)
         )
+        if quotes and not volume_role:
+            cls._append_field(fields, "Контекст проверяемого PDF", quotes)
 
         cls._append_field(
             fields,
@@ -778,9 +777,10 @@ class GetAnalysisAnnotatedPdf:
         cls._append_field(
             fields,
             "Основание на листе",
-            finding.get(
-                "evidence",
-            ),
+            None
+            if volume_role
+            or (quotes and (finding.get("evidence") or "").strip() in quotes)
+            else finding.get("evidence"),
         )
 
         eq_sources = finding.get("equipment_documentation_basis_sources", [])
@@ -820,11 +820,12 @@ class GetAnalysisAnnotatedPdf:
             fields,
             "Нормативные источники",
             cls._source_value(
-                cls._preferred_sources(
-                    finding,
-                    "normative_sources",
-                    "basis_sources",
-                )
+                # Проверенные адреса уже представлены отдельными полями с переходом к пункту.
+                [
+                    source
+                    for source in (finding.get("normative_sources") or ())
+                    if source not in (finding.get("basis_sources") or ())
+                ]
             ),
         )
 
@@ -873,7 +874,7 @@ class GetAnalysisAnnotatedPdf:
                 or finding.get(
                     "recommendation_draft",
                 )
-                or "Не указана."
+                or ""
             ),
         )
 

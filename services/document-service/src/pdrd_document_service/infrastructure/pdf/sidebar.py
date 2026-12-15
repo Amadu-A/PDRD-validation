@@ -37,6 +37,8 @@ def summary_text(title: str, *, located: bool) -> str:
     text = " ".join(text.split()).strip(" ;,")
     if not located:
         text = "Точное место на листе не определено. " + text
+    if text.startswith("К замечанию №"):
+        return text
     if len(text) > 600:
         text = text[:580].rsplit(" ", 1)[0].rstrip(" ,;.") + "…"
     return text + "\nПолный текст и основания — в отчёте."

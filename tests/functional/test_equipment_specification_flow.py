@@ -174,11 +174,23 @@ async def test_all_31_pages_and_specification_survive_http_and_final_workflow(
             for item in search_inputs
         ]
         assert len(keys) == len(set(keys)) < 131
+        registry = build_inventory(pages)
         assert set(keys) == {
-            (item["manufacturer"], item["model"], item["variant"], item["article"])
+            (item.manufacturer, item.model, item.variant, item.article)
+            for item in registry
+            if item.model
+        }
+        # Сокращение плана не должно уничтожить исходное написание или строку.
+        assert {
+            item["model"]
             for page in pages
             for item in page["facts"].get("equipment_identities", [])
             if item["model"]
+        } == {
+            part.original_identity["model"]
+            for item in registry
+            for part in item.occurrences
+            if part.original_identity.get("model")
         }
         assert [page["page_number"] for page in pages] == list(range(1, 32))
         for page, source in zip(pages, extracted["pages"], strict=True):
@@ -194,8 +206,14 @@ async def test_all_31_pages_and_specification_survive_http_and_final_workflow(
             kwargs = request.kwargs
             if kwargs["stage"].startswith("page_understanding:"):
                 number = int(kwargs["stage"].split(":")[1])
+                content = (
+                    pages[number - 1]["facts"].get("equipment_specification") or {}
+                ).get("page_content") or {}
                 assert ("equipment_identities" in kwargs["schema"]["properties"]) is (
                     number < 24
+                    or bool(
+                        content.get("requires_vision") or content.get("outside_text")
+                    )
                 )
                 assert ("document_facts" in kwargs["schema"]["properties"]) is context
         compared = await client.post(

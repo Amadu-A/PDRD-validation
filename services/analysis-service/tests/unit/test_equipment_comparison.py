@@ -230,3 +230,125 @@ def test_candidate_id_separates_modes_and_document_pages() -> None:
 def test_reversed_range_is_not_treated_as_an_approved_interval() -> None:
     """Ошибочная последовательность границ не исправляется предположительно."""
     assert not compare_equipment(_item("32", "V"), [_fact("29...21", "V")])
+
+
+def test_one_confirmed_search_does_not_authorize_weak_occurrences():
+    """EX-100 A 001 сохраняет ведущие нули, исходные строки и локальное доверие."""
+    from pdrd_analysis_service.application.equipment_pipeline import (
+        equipment_search_inputs,
+    )
+    from pdrd_analysis_service.application.equipment_report import model_report
+
+    strong = {
+        "manufacturer": "Test",
+        "model": "EX-100",
+        "article": "001",
+        "variant": "A",
+        "status": "resolved",
+        "confidence": 0.97,
+        "object_ref": "X",
+        "parameters": [{"property_name": "output_voltage"}],
+        "project_code": "Внутренний шифр",
+    }
+    records = [
+        strong,
+        {**strong, "confidence": 0.58, "parameters": "bad"},
+        {**strong, "manufacturer": ""},
+        {**strong, "article": ""},
+        {**strong, "model": ""},
+        {**strong, "model": "", "article": "", "object_ref": "Y"},
+    ]
+    pages = [
+        {"page_number": i, "equipment_identities": [row]}
+        for i, row in enumerate(records, 1)
+    ]
+    plan = equipment_search_inputs(pages)
+    assert (
+        len(plan) == 1 and plan[0]["article"] == "001" and plan[0]["confidence"] == 0.97
+    )
+    assert "project_code" not in plan[0] and "object_ref" not in plan[0]
+    item, unknown = build_inventory([*pages, pages[0]])
+    assert not unknown.model and len(item.occurrences) == 5
+    assert len({part.occurrence_id for part in item.occurrences}) == 5
+    assert sum(part.link_status == "confirmed" for part in item.occurrences) == 1
+    row = model_report(
+        item,
+        {"document": {"trust_status": "trusted", "source_id": "EQ-A"}},
+        [{"status": "matched", "occurrence_id": item.occurrences[0].occurrence_id}],
+    )
+    assert [part["status"] for part in row["occurrences"]] == [
+        "matched",
+        *(["not_checked"] * 4),
+    ]
+    assert all(
+        part["reason_code"] == "identity_uncertain" for part in row["occurrences"][1:]
+    )
+
+
+def test_separate_products_and_minimum_rating():
+    """Марки и размеры не сливаются, нижняя граница не равна номиналу."""
+    rows = [
+        {
+            "manufacturer": "Тест",
+            "status": "resolved",
+            "model": model,
+            "confidence": 0.9,
+        }
+        for model in [
+            "ВСКМ 90-20",
+            "ВСКМ 90-40",
+            "ШПК-320Н",
+            "ШПК-310Н",
+            "PE100 SDR11 110×10",
+            "PE100 SDR11 160×14",
+        ]
+    ]
+    result = build_inventory([{"page_number": 1, "equipment_identities": rows}])
+    assert len({item.product_id for item in result}) == 6
+    assert (
+        compare_equipment(_item("не менее 20", "V"), [_fact("24", "V")])[0].status
+        == "matched"
+    )
+    assert (
+        compare_equipment(_item("не менее 30", "V"), [_fact("21…29", "V")])[0].status
+        == "mismatch_candidate"
+    )
+
+
+def test_neighbor_article_not_applied_and_all_occurrences_counted():
+    """Даже доверенный паспорт соседа не подтверждает позицию с отличающимся артикулом."""
+    from pdrd_analysis_service.application.equipment_pipeline import (
+        compare_equipment_stage,
+    )
+
+    identity = {
+        "manufacturer": "Test",
+        "article": "001",
+        "model": "EX-100",
+        "variant": "A",
+        "status": "resolved",
+        "confidence": 0.97,
+    }
+    report = compare_equipment_stage(
+        [{"page_number": 1, "equipment_identities": [identity]}],
+        {
+            "status": "completed",
+            "results": [
+                {
+                    "identity": identity,
+                    "status": "found",
+                    "document": {
+                        **identity,
+                        "article": "01",
+                        "trust_status": "trusted",
+                        "source_id": "EQ-1",
+                    },
+                }
+            ],
+        },
+    )
+    row = report["models"][0]
+    assert not row["document"] and not row["comparisons"]
+    assert row["occurrences"][0]["reason_code"] == "article_mismatch"
+    assert report["statistics"]["unchecked_occurrences"] == 1
+    assert report["statistics"]["checked_occurrences"] == 0

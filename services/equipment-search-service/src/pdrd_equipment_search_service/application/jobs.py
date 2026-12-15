@@ -144,22 +144,17 @@ class SearchJobService:
             if previous is None:
                 by_key[identity.key] = identity
             else:
-                merged = tuple(
-                    dict.fromkeys((*previous.properties, *identity.properties))
-                )[:8]
-                by_key[identity.key] = replace(
-                    previous,
-                    manufacturer=previous.manufacturer,
-                    model=previous.model,
-                    variant=previous.variant,
-                    status=(
-                        "resolved"
-                        if previous.status == identity.status == "resolved"
-                        else "needs_review"
-                    ),
-                    confidence=min(previous.confidence, identity.confidence),
-                    properties=merged,
+                strongest = max(
+                    (previous, identity),
+                    key=lambda obj: (obj.searchable, obj.confidence),
                 )
+                merged = dict.fromkeys(
+                    prop
+                    for source in (previous, identity)
+                    if source.searchable == strongest.searchable
+                    for prop in source.properties
+                )
+                by_key[identity.key] = replace(strongest, properties=tuple(merged)[:8])
         unique = list(by_key.values())
         if len(unique) > self.max_models:
             raise ValueError("Превышен лимит уникальных моделей в задании.")
@@ -209,7 +204,7 @@ class SearchJobService:
         """Ограничивает квоты числом моделей без выдачи каждому собственного GPU-бюджета."""
         return {
             "background": models > self.inline_models,
-            "pages_per_model": self.pages_per_model,
+            "pages_per_model": min(3, self.pages_per_model),
             "extractions_per_model": self.extractions_per_model,
             "models": models,
             "query_limit": min(

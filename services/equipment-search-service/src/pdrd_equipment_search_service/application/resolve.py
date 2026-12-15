@@ -5,7 +5,6 @@
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from hashlib import sha256
 from urllib.parse import urlsplit
 
 from pdrd_equipment_search_service.application.document_facts import (
@@ -36,6 +35,7 @@ from pdrd_equipment_search_service.domain.discovery import (
     html_access_issue,
     public_url,
     search_queries,
+    url_fingerprint,
 )
 from pdrd_equipment_search_service.domain.equipment import (
     EquipmentIdentity,
@@ -494,7 +494,7 @@ class ResolveEquipment:
             hit, effective, source, parent_url, depth = queue[cursor]
             cursor += 1
             await _check_stop(should_stop)
-            fingerprint = sha256(hit.url.encode()).hexdigest()
+            fingerprint = url_fingerprint(hit.url)
             if not hit.hostname:
                 continue
             identifier = candidate_id(hit.url)
@@ -605,10 +605,9 @@ class ResolveEquipment:
                         {"stage": "download", "code": ReasonCode.DOWNLOAD_BUDGET}
                     )
                 break
-            page_reserved = not (
-                (cached_bytes and old.get("media_type") == "application/pdf")
-                or re.search(r"\.pdf(?:\?|$)", hit.url, re.I)
-            )
+            # До скачивания расширение URL ничего не доказывает. За подтверждённый PDF
+            # вернём резерв страницы. Повтор разбора уже оплаченного HTML его не расходует.
+            page_reserved = not cached_bytes
             if page_reserved and not search_budget.claim_page():
                 search_budget.downloads_remaining += 1
                 if cache_credit:
@@ -643,6 +642,16 @@ class ResolveEquipment:
                         reason_codes=[ReasonCode.DOWNLOAD_BUDGET], retryable=True
                     )
                     break
+                if network_download and not page_reserved:
+                    if not search_budget.claim_page():
+                        downloads -= 1
+                        search_budget.downloads_remaining += 1
+                        candidate.update(
+                            reason_codes=["page_budget_exhausted"], retryable=False
+                        )
+                        inspection_warning = "Исчерпан бюджет просмотра страниц."
+                        break
+                    page_reserved = True
                 if network_download:
                     search_budget.download_attempts += 1
                     document = await self.downloader.download(
@@ -697,7 +706,24 @@ class ResolveEquipment:
                         }
                     )
                     continue
+                tried.add(url_fingerprint(document.final_url))
                 if document.media_type == "text/html":
+                    if any(
+                        row is not candidate
+                        and row.get("sha256") == document.sha256
+                        and row.get("media_type") == "text/html"
+                        and row.get("inspection_status")
+                        in {"discovery_page", "accepted", "rejected"}
+                        for row in candidates
+                    ):
+                        if page_reserved:
+                            search_budget.pages_remaining += 1
+                        candidate.update(
+                            inspection_status="rejected",
+                            reason_codes=["duplicate_content"],
+                            retryable=False,
+                        )
+                        continue
                     # Просмотр HTML и загрузка документа имеют разные квоты.
                     if network_download:
                         search_budget.downloads_remaining += 1
@@ -744,6 +770,7 @@ class ResolveEquipment:
                     candidate["links_found"] = len(links)
                     if links and depth < self.limits.discovery_depth:
                         candidate.update(
+                            retryable=False,
                             inspection_status="discovery_page",
                             document_type="html_page",
                         )
@@ -779,6 +806,7 @@ class ResolveEquipment:
                 if not inspection.applicable:
                     candidate.update(
                         inspection_status="rejected",
+                        retryable=inspection.requires_vision,
                         applicability=_applicability(inspection),
                         reason_codes=[
                             inspection.reason_code or ReasonCode.MODEL_MISMATCH

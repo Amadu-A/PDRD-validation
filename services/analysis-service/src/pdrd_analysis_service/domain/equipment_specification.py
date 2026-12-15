@@ -102,6 +102,21 @@ def validated_specification(value: dict | None, page_number: int) -> dict | None
             not isinstance(identifier, str) for identifier in item["row_ids"]
         ) or len(item["row_ids"]) != len(set(item["row_ids"])):
             raise SpecificationContractError("В позиции повторены исходные строки.")
+        links = item.get("drawing_references", [])
+        if not isinstance(links, list):
+            raise SpecificationContractError(
+                "Некорректный список ссылок на позиции чертежа."
+            )
+        for link in links:
+            if (
+                not isinstance(link, dict)
+                or type(link.get("page")) is not int
+                or link["page"] <= 0
+                or not isinstance(link.get("object_ref"), str)
+                or not link["object_ref"].strip()
+            ):
+                raise SpecificationContractError("Не определена позиция на чертеже.")
+            _valid_region(link.get("bbox"))
         unresolved_external = (
             item.get("geometry_status") == "geometry_unresolved"
             and specification.get("external_extraction", {}).get("provider")
@@ -222,6 +237,7 @@ def table_equipment_records(
                 "source_pages": item["source_pages"],
                 "source_regions": item["source_regions"],
                 "source_row_ids": item["row_ids"],
+                "drawing_references": item.get("drawing_references", []),
                 "quantity": item["quantity"],
                 "units": item["units"],
                 "project_code": item["project_code"],

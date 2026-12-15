@@ -203,7 +203,7 @@ test("T-first проверяет полный список требований 
 function enrichmentScenario({ badOrder = false, missingNorm = false, wrongNorm = false, missingExperience = false } = {}) {
   const scenario = harness(3);
   const prepared = scenario.pages.map((page, page_index) => scenario.code("Prepare Finding Normative Queries", [{ json: {
-    page_index, page_number: page.page_number, findings: [{ finding_id: `p${page.page_number}-f1`, experience_query: `Запрос ${page.page_number}` }],
+    page_index, page_number: page.page_number, findings: [{ finding_id: `p${page.page_number}-f1`, category: "normative_control", comment: `Основание ${page.page_number}`, experience_query: `Запрос ${page.page_number}` }],
   } }])[0]);
   if (badOrder) [prepared[0], prepared[1]] = [prepared[1], prepared[0]];
   scenario.saved.set("Prepare Finding Normative Queries", prepared);

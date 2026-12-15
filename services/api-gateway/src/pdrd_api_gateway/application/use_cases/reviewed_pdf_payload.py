@@ -10,6 +10,7 @@ from pdrd_api_gateway.application.ports.analysis_pdf_export import (
     AnalysisPdfReportFinding,
 )
 from pdrd_api_gateway.application.ports.reviewed_pdf import ReviewedPdfManifest
+from pdrd_api_gateway.application.report_evidence import page_ranges, reviewed_quotes
 
 
 def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
@@ -19,22 +20,25 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
         pages = sorted(
             {row.page_number, *(location.page for location in row.evidence_locations)}
         )
-        page_label = ("Страницы " if len(pages) > 1 else "Страница ") + ", ".join(
-            map(str, pages)
+        page_label = (
+            "PDF " + page_ranges(pages)
+            if len(pages) > 2
+            else ("Страницы " if len(pages) > 1 else "Страница ")
+            + ", ".join(map(str, pages))
         )
         fields = (
             AnalysisPdfReportField("Замечание", row.text),
+            AnalysisPdfReportField("Нормативное основание", row.normative_basis),
             AnalysisPdfReportField(
-                "Нормативное основание", row.normative_basis or "Не указано."
+                "Вывод", "инженер" if row.origin == "manual" else "проверено инженером"
             ),
-            AnalysisPdfReportField("Листы", ", ".join(map(str, pages))),
             AnalysisPdfReportField(
                 "Источники",
                 " ".join(f"[{kind}]" for kind in row.source_kinds) or "Инженерное",
             ),
             AnalysisPdfReportField(
                 "Контекст проверяемого PDF",
-                "\n".join(row.document_context_basis_sources) or "Не указано.",
+                reviewed_quotes(row.document_context_basis_sources),
             ),
             *(
                 (
@@ -51,6 +55,7 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
                 row.normative_basis_sources, public_origin=public_origin
             ),
         )
+        fields = tuple(field for field in fields if field.value and field.value.strip())
         title = f"№{row.number} · {page_label}"
         findings.append(
             AnalysisPdfReportFinding(title=title, fields=fields, origin=row.origin)
@@ -62,8 +67,10 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
                     number=row.number,
                     finding_id=row.finding_id,
                     page_number=row.page_number,
-                    title=row.text,
-                    content=content,
+                    title=row.text
+                    if len(pages) == 1
+                    else f"К замечанию №{row.number} в отчёте",
+                    content=content if len(pages) == 1 else f"№{row.number}",
                     regions=row.regions,
                     callout_box=row.callout_box,
                     origin=row.origin,
@@ -77,10 +84,8 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
                     number=row.number,
                     finding_id=row.finding_id,
                     page_number=location.page,
-                    title=row.text,
-                    content="\n\n".join(
-                        f"{field.label}: {field.value}" for field in fields
-                    ),
+                    title=f"К замечанию №{row.number} в отчёте",
+                    content=f"№{row.number}",
                     regions=location.regions,
                     origin=row.origin,
                 )

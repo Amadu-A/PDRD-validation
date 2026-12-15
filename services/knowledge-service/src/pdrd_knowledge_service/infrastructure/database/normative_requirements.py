@@ -4,7 +4,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import String, cast, delete, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +14,9 @@ from pdrd_knowledge_service.application.normative_generation_integrity import (
 from pdrd_knowledge_service.domain.normative_requirements import (
     NormativeRequirement,
     NormativeStatusEvidence,
+)
+from pdrd_knowledge_service.infrastructure.database.models import (
+    NormativeDocumentModel as Document,
 )
 from pdrd_knowledge_service.infrastructure.database.models import (
     NormativeRequirementGenerationModel as Generation,
@@ -185,6 +188,48 @@ class SqlAlchemyNormativeRequirementRepository:
                 )
             result.append(row.payload)
         return result
+
+    async def find_clauses(self, section_id, document_ids, references, limit):
+        """Сверяет область, редакцию и SHA в том же запросе, что и адрес пункта."""
+        if not document_ids or not references:
+            return []
+        code = Generation.payload["manifest"]["document_code"].astext
+        clause = Requirement.payload["clause"].astext
+        ranked = (
+            select(
+                Requirement.payload,
+                func.row_number()
+                .over(
+                    partition_by=(code, clause),
+                    order_by=(Generation.document_id, Requirement.ordinal),
+                )
+                .label("position"),
+            )
+            .select_from(Generation)
+            .join(Document, Document.id == Generation.document_id)
+            .join(Requirement, Requirement.generation_id == Generation.id)
+            .where(
+                Generation.document_id.in_(document_ids),
+                Generation.active,
+                Generation.state == "ready",
+                Document.section_id == section_id,
+                Document.catalog_area == "normative",
+                Document.index_status == "ready",
+                Generation.payload["source_sha256"].astext == Document.sha256,
+                code.in_({pair[0] for pair in references}),
+                tuple_(code, clause).in_(references),
+                Requirement.payload["document_code"].astext == code,
+                Requirement.payload["document_id"].astext == cast(Document.id, String),
+                Requirement.payload["source_sha256"].astext == Document.sha256,
+            )
+        ).subquery()
+        return list(
+            await self.session.scalars(
+                select(ranked.c.payload)
+                .where(ranked.c.position <= limit)
+                .order_by(ranked.c.position)
+            )
+        )
 
     async def count_requirements(self, generation_id: str) -> int:
         """Проверяет число записанных атомов перед публикацией."""
