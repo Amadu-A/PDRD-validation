@@ -69,6 +69,7 @@ from pdrd_document_service.infrastructure.pdf.equipment_report import (
 from pdrd_document_service.infrastructure.pdf.pymupdf import (
     PyMuPdfReader,
 )
+from pdrd_document_service.infrastructure.pdf.sheet_cache import SheetCache
 from pdrd_document_service.infrastructure.specification_extraction import (
     HttpSpecificationExtractor,
 )
@@ -90,6 +91,7 @@ class ApplicationContainer:
     enrich_specification: EnrichSpecification | None = None
     enrich_document: EnrichDocument | None = None
     crop_pdf: CropPdf | None = None
+    sheets: SheetCache | None = None
     extract_equipment_document: ExtractEquipmentDocument | None = None
     export_equipment_report: ExportEquipmentReport | None = None
     extraction_storage: tuple[ExtractionStorageProbe, ...] = ()
@@ -99,7 +101,9 @@ def build_container() -> ApplicationContainer:
     """Собирает concrete dependencies сервиса."""
     settings = get_settings()
 
+    sheets = SheetCache()
     pdf_reader = PyMuPdfReader(
+        sheets=sheets,
         render_max_side=(settings.pdf.render_max_side),
         text_limit=(settings.pdf.text_limit),
     )
@@ -206,6 +210,7 @@ def build_container() -> ApplicationContainer:
             for store in (specification_artifacts, docling_artifacts)
             if store is not None
         ),
+        sheets=sheets,
         crop_pdf=CropPdf(PyMuPdfCropRenderer(), settings.pdf.max_upload_bytes),
         export_equipment_report=ExportEquipmentReport(PyMuPdfEquipmentReportWriter()),
         extract_equipment_document=ExtractEquipmentDocument(

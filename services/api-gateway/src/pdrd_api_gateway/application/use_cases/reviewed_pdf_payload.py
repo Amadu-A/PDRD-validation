@@ -10,13 +10,19 @@ from pdrd_api_gateway.application.ports.analysis_pdf_export import (
     AnalysisPdfReportFinding,
 )
 from pdrd_api_gateway.application.ports.reviewed_pdf import ReviewedPdfManifest
-from pdrd_api_gateway.application.report_evidence import page_ranges, reviewed_quotes
+from pdrd_api_gateway.application.report_evidence import (
+    card_support,
+    compact_proof,
+    display_addresses,
+    page_ranges,
+    reviewed_quotes,
+)
 
 
 def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
     """Сохраняет полный текст; не создаёт карточку для замечания без проверенной области."""
     annotations, findings = [], []
-    for row in manifest.findings:
+    for number, row in enumerate(manifest.findings, 1):
         pages = sorted(
             {row.page_number, *(location.page for location in row.evidence_locations)}
         )
@@ -26,37 +32,40 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
             else ("Страницы " if len(pages) > 1 else "Страница ")
             + ", ".join(map(str, pages))
         )
+        text = row.text if row.origin == "manual" else display_addresses(row.text)
         fields = (
-            AnalysisPdfReportField("Замечание", row.text),
-            AnalysisPdfReportField("Нормативное основание", row.normative_basis),
+            AnalysisPdfReportField("Замечание", text),
             AnalysisPdfReportField(
-                "Вывод", "инженер" if row.origin == "manual" else "проверено инженером"
+                "Решение",
+                "Добавлено инженером"
+                if row.origin == "manual"
+                else "Принято инженером",
             ),
             AnalysisPdfReportField(
-                "Источники",
-                " ".join(f"[{kind}]" for kind in row.source_kinds) or "Инженерное",
-            ),
-            AnalysisPdfReportField(
-                "Контекст проверяемого PDF",
-                reviewed_quotes(row.document_context_basis_sources),
+                "Нормативное основание",
+                row.normative_basis if not row.normative_basis_sources else "",
             ),
             *(
-                (
-                    AnalysisPdfReportField(
-                        "Документация производителя [EQ]",
-                        "\n".join(row.equipment_documentation_basis_sources),
-                    ),
+                AnalysisPdfReportField(label, value)
+                for label, value in card_support(
+                    row.text,
+                    proofs=reviewed_quotes(
+                        row.document_context_basis_sources, focus=row.text
+                    ).splitlines(),
                 )
-                if row.equipment_documentation_basis_sources
-                else ()
             ),
-            AnalysisPdfReportField("Тег", row.experience_tag),
+            *(
+                AnalysisPdfReportField(
+                    "Документация производителя [EQ]", compact_proof(line)
+                )
+                for line in row.equipment_documentation_basis_sources
+            ),
             *normative_pdf_fields(
                 row.normative_basis_sources, public_origin=public_origin
             ),
         )
         fields = tuple(field for field in fields if field.value and field.value.strip())
-        title = f"№{row.number} · {page_label}"
+        title = f"№{number} · {page_label}"
         findings.append(
             AnalysisPdfReportFinding(title=title, fields=fields, origin=row.origin)
         )
@@ -64,13 +73,13 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
             content = "\n\n".join(f"{field.label}: {field.value}" for field in fields)
             annotations.append(
                 AnalysisPdfAnnotation(
-                    number=row.number,
+                    number=number,
                     finding_id=row.finding_id,
                     page_number=row.page_number,
-                    title=row.text
+                    title=text
                     if len(pages) == 1
-                    else f"К замечанию №{row.number} в отчёте",
-                    content=content if len(pages) == 1 else f"№{row.number}",
+                    else f"К замечанию №{number} в отчёте",
+                    content=content if len(pages) == 1 else f"№{number}",
                     regions=row.regions,
                     callout_box=row.callout_box,
                     origin=row.origin,
@@ -81,17 +90,17 @@ def reviewed_payload(manifest: ReviewedPdfManifest, *, public_origin: str = ""):
                 continue
             annotations.append(
                 AnalysisPdfAnnotation(
-                    number=row.number,
+                    number=number,
                     finding_id=row.finding_id,
                     page_number=location.page,
-                    title=f"К замечанию №{row.number} в отчёте",
-                    content=f"№{row.number}",
+                    title=f"К замечанию №{number} в отчёте",
+                    content=f"№{number}",
                     regions=location.regions,
                     origin=row.origin,
                 )
             )
     return tuple(annotations), AnalysisPdfReport(
-        title="Итоговый PDF после Human Review",
+        title="Итоговый отчёт инженера",
         metadata=(
             AnalysisPdfReportField("Документ", manifest.source_filename),
             AnalysisPdfReportField("Утверждённая редакция", str(manifest.revision)),

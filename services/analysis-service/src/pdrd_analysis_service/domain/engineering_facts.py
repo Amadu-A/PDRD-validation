@@ -14,7 +14,8 @@ from pdrd_analysis_service.domain.document_context import (
 _PURPOSE = r"(?:водоснабжен(?:ия|ие)|водоотведен(?:ия|ие)|электроснабжен(?:ия|ие)|теплоснабжен(?:ия|ие))"
 _TAG = r"[A-ZА-Я]{1,3}\d{1,3}(?:-\d{1,3})?"
 _DECLARATION = re.compile(
-    rf"(?P<purpose>{_PURPOSE})\s*\(?\s*(?P<tag>{_TAG})(?![\w\d])", re.I
+    rf"(?<!\w)(?P<purpose>{_PURPOSE}|(?:противопожарный\s+)?водопровод)\s*\(?\s*(?P<tag>{_TAG})(?![\w-])",
+    re.I,
 )
 _LEGEND = re.compile(
     rf"(?<!\w)(?P<tag>{_TAG})\s+(?:сеть\s+)?(?:[а-я-]+\s+){{0,3}}(?P<purpose>{_PURPOSE})",

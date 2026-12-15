@@ -290,6 +290,24 @@ def test_real_pointer_geometry_survives_server_save_and_reload(
             page.screenshot(
                 path=str(tmp_path / "review-geometry-restored.png"), full_page=True
             )
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.reload(wait_until="networkidle")
+            page.get_by_text(
+                "Изменения сохранены на сервере и восстановятся после перезагрузки.",
+                exact=False,
+            ).wait_for(state="attached", timeout=10000)
+            for selector, _, _, coordinates in expected:
+                assert (
+                    page.locator(selector).first.evaluate(
+                        "n=>[n.style.left,n.style.top,n.style.width,n.style.height]"
+                    )
+                    == coordinates
+                )
+            first = page.locator("[data-finding-report-card]").first
+            first.scroll_into_view_if_needed()
+            assert first.is_visible()
+            assert first.evaluate("n=>n.scrollWidth <= n.clientWidth + 1")
+            page.screenshot(path=str(tmp_path / "mobile.png"))
             assert not errors
         finally:
             browser.close()

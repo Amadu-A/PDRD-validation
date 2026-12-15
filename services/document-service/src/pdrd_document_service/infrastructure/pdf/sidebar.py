@@ -40,7 +40,8 @@ def summary_text(title: str, *, located: bool) -> str:
     if text.startswith("К замечанию №"):
         return text
     if len(text) > 600:
-        text = text[:580].rsplit(" ", 1)[0].rstrip(" ,;.") + "…"
+        first = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
+        text = first if len(first) <= 550 else "См. замечание в отчёте."
     return text + "\nПолный текст и основания — в отчёте."
 
 
@@ -128,3 +129,15 @@ def extend_right(page: fitz.Page, width: float) -> fitz.Page:
         box[index] += sign * width
         doc.xref_set_key(page.xref, key, "[" + " ".join(str(v) for v in box) + "]")
     return doc.reload_page(page)
+
+
+def link_coordinates(page):
+    """Переводит видимую точку во вход insert_link с учётом реального начала CropBox.
+
+    PyMuPDF для повёрнутого листа считает начало unrotated-координат от
+    нулевого MediaBox. Физические адреса PDF отсчитываются от нижнего левого
+    угла, включая отрицательное поле, появившееся после расширения справа.
+    """
+    crop = _raw_box(page, "CropBox")
+    native_to_pdf = fitz.Matrix(1, 0, 0, -1, crop[0], crop[3])
+    return page.derotation_matrix * native_to_pdf * page.transformation_matrix

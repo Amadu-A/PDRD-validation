@@ -48,6 +48,7 @@ from pdrd_analysis_service.domain.document_context import (
     LocatedDocumentFact,
     discover_conflicts,
     fact_search_text,
+    native_evidence_text,
     normalize_label,
     normalized_value,
     property_key,
@@ -231,6 +232,58 @@ def document_engineering_report(
     )
 
 
+def _page_continuation(finding: FindingDraft, texts: dict[int, str]) -> FindingDraft:
+    """Проверяет дословный конец строки и начало следующей физической страницы."""
+    if not re.search(
+        r"обрыв|обрыва|обрезан|незаверш[её]н|без завершения", finding.comment, re.I
+    ):
+        return finding
+    if not re.search(r"предложени|фраз|абзац|полуслов", finding.comment, re.I):
+        return finding
+    if (
+        finding.basis_sources
+        or finding.technical_assignment_basis_sources
+        or finding.user_package_basis_sources
+    ):
+        return finding
+    page = finding.page
+    current = " ".join(native_evidence_text(texts.get(page, "")).split())
+    following = " ".join(native_evidence_text(texts.get(page + 1, "")).split())
+    # Начало предложения, перечисление и пропущенный лист не доказывают продолжение.
+    if not re.match(r"[а-яё]{3,}\s+[а-яё]{3,}\s+[^.!?]{4,300}[.!?](?:\s|$)", following):
+        return finding
+    for quote in re.findall(r"[«‘'\"“]([^»’'\"”]{20,220})[»’'\"”]", finding.comment):
+        quote = " ".join(quote.split())
+        if (
+            len(quote.split()) < 4
+            or not quote[-1].isalpha()
+            or current.count(quote) != 1
+        ):
+            continue
+        tail = current.split(quote, 1)[1].strip()
+        if tail and not (
+            re.match(r"[\w./-]+-[\w./-]+(?:\s|$)", tail)
+            and re.search(r"\b(?:Разработал|Разраб\.|Проверил|Стадия)\b", tail)
+            and re.search(r"\bЛист\b", tail)
+        ):
+            continue
+        return replace(
+            finding,
+            status="hypothesis",
+            origin_assertions=(
+                *finding.origin_assertions,
+                {
+                    "origin": "page_continuation",
+                    "reason": "sentence_continues_on_next_page",
+                    "pages": [page, page + 1],
+                    "quote": quote,
+                    "continuation": following.split(". ", 1)[0][:320],
+                },
+            ),
+        )
+    return finding
+
+
 def audit_document_findings(
     page_findings: dict[int, tuple[FindingDraft, ...]],
     report: EngineeringReport,
@@ -241,7 +294,10 @@ def audit_document_findings(
     return {
         page: attach_decision_protocols(
             audit_findings_evidence(
-                audit_engineering_candidates(findings, report),
+                tuple(
+                    _page_continuation(item, page_texts)
+                    for item in audit_engineering_candidates(findings, report)
+                ),
                 page_texts=page_texts or {},
                 stage="document_evidence_audit",
                 located_facts=tuple(
@@ -648,6 +704,34 @@ class CrossPageCancelled(Exception):
     """Проверка отменена между пакетами валидации."""
 
 
+def _purpose_evidence(
+    group: ConflictGroup, page_texts: dict[int, str]
+) -> ConflictGroup:
+    """Отделяет подписи без кода сети от уже доказанного противоречия.
+
+    Полная группа остаётся в протоколе обнаружения. Для вывода используем только
+    привязанные наблюдения, если они покрывают все назначения и проходят тот же аудит.
+    """
+    if group.property_key != "relationship:system_purpose" or len(group.facts) < 3:
+        return group
+    assertion = assertion_from_facts(group.facts, include_related=True)
+    if not assertion:
+        return group
+    audit = audit_assertion(assertion, page_texts=page_texts)
+    if audit.disposition == "supported":
+        return group
+    supported = {item.fact_id for item in audit.bindings if item.status == "supported"}
+    direct = tuple(item for item in group.facts if item.fact_id in supported)
+    if len(direct) < 2 or {normalized_value(i.fact) for i in direct} != {
+        normalized_value(i.fact) for i in group.facts
+    }:
+        return group
+    proof = assertion_from_facts(direct, include_related=True)
+    if not deterministic_purpose_mismatch(proof, page_texts=page_texts):
+        return group
+    return replace(group, facts=direct)
+
+
 def _candidate_payload(index: int, group: ConflictGroup, limit: int) -> dict[str, Any]:
     """Ограничивает VLM prompt только одной сопоставимой группой."""
     return {
@@ -812,11 +896,15 @@ class CheckCrossPageConsistency:
         reasons: dict[str, str] = {}
         reason_codes: dict[str, str] = {}
         raw_decisions: dict[str, dict] = {}
+        page_texts = {page.page: page.text for page in pages}
+        groups = tuple(_purpose_evidence(group, page_texts) for group in groups)
+        for record, group in zip(records, groups, strict=False):
+            if group.property_key == "relationship:system_purpose":
+                record["comparison_fact_ids"] = [item.fact_id for item in group.facts]
         assertions = {
             f"C{index}": assertion_from_facts(group.facts, include_related=True)
             for index, group in enumerate(groups, 1)
         }
-        page_texts = {page.page: page.text for page in pages}
         for key, assertion in assertions.items():
             if deterministic_table_discrepancy(assertion, page_texts=page_texts):
                 audit = audit_assertion(assertion, page_texts=page_texts)
@@ -1002,8 +1090,8 @@ class CheckCrossPageConsistency:
             )
             first = selected[0]
             assertion = assertions[f"C{index}"]
+            rule = reason_codes.get(f"C{index}")
             if assertion is not None:
-                rule = reason_codes.get(f"C{index}")
                 deterministic = rule in {
                     "false_arithmetic",
                     "explicit_system_purpose",
@@ -1038,7 +1126,19 @@ class CheckCrossPageConsistency:
                 + review_reason
             )
             recommendation = "Сопоставить исходные данные и привести значения на указанных страницах к единому решению."
-            if group.mismatch_type == "inventory_composition":
+            if rule == "explicit_system_purpose":
+                locations = "; ".join(
+                    f"стр. {fact.page} — «{fact.fact.evidence_text.strip()}»"
+                    for fact in _representative_facts(
+                        group, self.options.max_evidence_sources_per_finding
+                    )
+                )
+                comment = (
+                    f"В описаниях системы {first.fact.identifier} расходится назначение. "
+                    f"{locations}. Проверьте наименование сети и согласуйте его в тексте проекта."
+                )
+                recommendation = "Сверить название сети с её назначением в проекте."
+            elif group.mismatch_type == "inventory_composition":
                 tags = tuple(
                     dict.fromkeys(
                         fact.fact.identifier

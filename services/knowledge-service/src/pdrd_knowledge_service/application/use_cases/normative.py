@@ -4,6 +4,7 @@
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -391,6 +392,41 @@ class SearchNormative:
                     len(references),
                     len(indexed),
                     len(clauses),
+                )
+
+            topics = tuple(
+                q
+                for q, refs in plans.items()
+                if not refs and len(set(re.findall(r"[а-яё]{3,}", q.casefold()))) >= 3
+            )
+            if topics:
+                # Только групповой поиск. Оставляем место семантическим результатам.
+                async with self.unit_of_work_factory() as uow:
+                    matches = await uow.requirements.find_topics(
+                        scope.section_id,
+                        scope.document_ids,
+                        topics,
+                        min(5, self.max_sources // 2),
+                    )
+                by_topic = {q: {} for q in topics}
+                for query, row in matches:
+                    for points in clause_candidates(
+                        [row], str(scope.section_id)
+                    ).values():
+                        for point in points:
+                            by_topic[query].setdefault(point.point_id, point)
+                for query, exact in by_topic.items():
+                    if exact:
+                        groups_by_query[query] = [
+                            *exact.values(),
+                            *(
+                                p
+                                for p in groups_by_query[query]
+                                if p.point_id not in exact
+                            ),
+                        ]
+                logger.info(
+                    "normative_topics topics=%d matches=%d", len(topics), len(matches)
                 )
 
         results = tuple(

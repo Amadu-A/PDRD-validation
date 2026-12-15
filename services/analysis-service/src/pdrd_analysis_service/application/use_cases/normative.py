@@ -32,6 +32,12 @@ from pdrd_analysis_service.application.prompts import (
     build_experience_query,
     build_normative_check_prompt,
 )
+from pdrd_analysis_service.application.sheet import current_sheet
+from pdrd_analysis_service.application.sheet_detail import LegendReader
+from pdrd_analysis_service.application.sheet_evidence import (
+    cell_questions,
+    check_observations,
+)
 from pdrd_analysis_service.application.use_cases.common import (
     ViolationCandidateSelection,
     build_basis,
@@ -332,6 +338,7 @@ class CheckPageAgainstNorms:
     ) -> tuple[str, ViolationCandidateSelection, GenerationMetrics]:
         """Продолжает полные порции; исчерпанный ответ заменяет меньшим заданием."""
         raw_candidates: list[dict[str, Any]] = []
+        cells_checked = False
         all_metrics: list[GenerationMetrics] = []
         summary = ""
         selection = select_violation_candidates([], page_number=page_number)
@@ -401,6 +408,9 @@ class CheckPageAgainstNorms:
             violations = generation.payload.get("violations", [])
             if not isinstance(violations, list):
                 raise ValueError("Поле violations должно быть JSON array.")
+            if not cells_checked and (sheet := current_sheet.get()):
+                cells_checked = True
+                violations = [*violations, *cell_questions(sheet)]
             round_selection = select_violation_candidates(
                 violations, page_number=page_number
             )
@@ -529,6 +539,7 @@ class CheckPageAgainstNorms:
         """Проверяет сам лист и сопоставляет его с N/T/U evidence."""
         if self.requirement_plan_enabled and check_cancellation is not None:
             await check_cancellation()
+        await LegendReader(self.vision_model).clarify(check_cancellation)
         program = prepare_page_program(
             page_number=page_number,
             page_facts=page_facts,
@@ -731,6 +742,18 @@ class CheckPageAgainstNorms:
             origin_groups,
             strict=True,
         ):
+            if reason := check_observations(dict(violation)):
+                for record in outcomes:
+                    if record.get("raw_index") in source_indexes:
+                        record.update(disposition="refuted", reason=reason)
+                trace_candidate(
+                    "post_merge",
+                    f"p{page_number}-f{source_indexes[0]}",
+                    page=page_number,
+                    decision="reject",
+                    reason=reason,
+                )
+                continue
             representative_index = source_indexes[0]
 
             finding_id = f"p{page_number}-f{representative_index}"

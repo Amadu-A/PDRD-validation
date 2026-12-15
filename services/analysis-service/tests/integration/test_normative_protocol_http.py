@@ -827,7 +827,8 @@ async def test_h09_h10_h16_h24_keep_status_and_proofs_through_n_first_finalizati
 
     from .test_quality_stage3_http import NoDecisions, control_pages
 
-    pages = control_pages()
+    # Парный положительный контроль H24 требует двух адресов в применимом разделе.
+    pages = control_pages(same_section=True)
     model = FakeVisionModel([{"summary": "Проверено", "violations": []} for _ in pages])
     app = _build_app(
         model=model, progress_probe=RecordingProgressProbe(), concurrency=4

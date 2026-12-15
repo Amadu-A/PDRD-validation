@@ -32,6 +32,8 @@ export function createManualNote({
   const card = document.createElement("article");
   card.className = "manual-annotation__card";
   card.dataset.findingId = findingId;
+  region.dataset.manualOverlayId = findingId;
+  line.dataset.manualOverlayId = findingId;
   card.dataset.manualPage = String(pageNumber);
   const textNode = document.createElement("p");
   textNode.className = "manual-annotation__text";

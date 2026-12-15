@@ -131,6 +131,7 @@ def evaluate_decisions(
     for item in grounded:
         if item.fact.relation == "topic_reference":
             key = (
+                normalize_label(item.fact.scope_condition),
                 engineering_object_key(item.fact),
                 item.page,
             )

@@ -36,7 +36,7 @@ class NoDecisions:
         return SimpleNamespace(payload={"decisions": []})
 
 
-def control_pages():
+def control_pages(*, same_section=False):
     """Слова исходных таблиц дополнены явно помеченными контрольными строками поставки."""
     root = Path(__file__).parents[4] / "tests/fixtures/engineering"
     data = json.loads((root / "ios2-calculation-continuation.json").read_text("utf-8"))[
@@ -48,7 +48,15 @@ def control_pages():
     )
     source = {
         p.page: {"text": p.text, "facts": [asdict(f) for f in p.facts]}
-        for p in source_pages()
+        for p in source_pages(
+            lambda t: (
+                t.replace(
+                    "непроизводственного назначения", "производственного назначения"
+                )
+                if same_section
+                else t
+            )
+        )
     }
     for p in data:
         source[p["page"]] = {
@@ -133,7 +141,7 @@ async def test_31_pages_http_survive_missing_model_decisions_and_preserve_h09_h1
     ]
     assert len(h09) == 1
     assert {loc["page"] for loc in h09[0]["evidence_locations"]} >= {8, 13, 14}
-    assert any(
+    assert not any(
         "таблица 2" in f["comment"] and "таблица 3" in f["comment"] for f in findings
     )
     h10 = next(f for f in findings if "количество поставляемой трубы" in f["comment"])

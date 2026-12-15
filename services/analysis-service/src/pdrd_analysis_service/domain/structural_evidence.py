@@ -5,6 +5,65 @@
 import re
 
 
+def addressed_counterevidence(origins, *, page, page_text, specification_notes=False):
+    """Проверяет смысл номеров только по исходным наблюдениям одной страницы."""
+    sources = [x for x in origins if x.get("origin") == "vlm" and x.get("observations")]
+    if len(sources) != 1:
+        return None
+    source = sources[0]
+    quotes = []
+    for obs in source["observations"]:
+        if (
+            not isinstance(obs, dict)
+            or obs.get("ambiguous")
+            or not re.fullmatch(rf"p{page}r\d+", str(obs.get("address", "")))
+        ):
+            return None
+        quotes.append(str(obs.get("quote") or "").strip())
+    comment = str(source.get("comment") or "")
+    if (
+        specification_notes
+        and len(quotes) == 2
+        and re.search(
+            r"один и тот же номер|одинаков\w* (?:номер|обозначени)|тот же номер|повтор\w* номер",
+            comment,
+            re.I,
+        )
+    ):
+        # Номер позиции является локальным для сети, пока не установлена общая нумерация.
+        if re.search(
+            r"(?:сквозн|един|общ)\w* нумерац", comment + " " + page_text, re.I
+        ):
+            return None
+        tags = [
+            re.findall(r"\bсистем\w*\s+([А-ЯA-Z]{1,4}\d+(?:[-.]\d+)*)\b", q, re.I)
+            for q in quotes
+        ]
+        if (
+            all(len(row) == 1 for row in tags)
+            and tags[0][0].casefold() != tags[1][0].casefold()
+        ):
+            return "numbering_scope_differs_between_systems"
+    if (
+        source.get("claim_type") == "contradiction"
+        and len(quotes) == 3
+        and re.search(r"(?:код|номер)\w* раздел\w*", comment, re.I)
+        and re.search(r"сдвиг нумерац|нумерац\w* подраздел", comment, re.I)
+    ):
+        row = [m[1] for q in quotes if (m := re.fullmatch(r"\d+\.(\d+)", q))]
+        code = [m[1] for q in quotes if (m := re.search(r"\bИОС\s*(\d+)$", q, re.I))]
+        section = [
+            m[1] for q in quotes if (m := re.match(r"подраздел\s+(\d+)\b", q, re.I))
+        ]
+        if len(row) == 1 and row == code == section:
+            previous = re.search(r"пропущен\s+подраздел\s+(\d+)", comment, re.I)
+            if previous and re.search(
+                rf"\bподраздел\s+{previous[1]}\b", page_text, re.I
+            ):
+                return "subsection_matches_row_and_previous_present"
+    return None
+
+
 def structural_counterevidence(
     comment: str, evidence: str, page_texts: dict[int, str]
 ) -> str | None:
@@ -150,3 +209,33 @@ def consumption_scope(text: str, quote: str) -> str:
         elif re.search(r"для\s+объектов\s+производственн\w*\s+назначени", heading):
             scopes.add("production")
     return next(iter(scopes)) if len(scopes) == 1 else ""
+
+
+_METERED_RESOURCE = re.compile(
+    r"(?:(?P<water>воды)|(?P<heat>тепловой\s+энергии|теплоэнергии)"
+    r"|(?P<power>электрической\s+энергии|электроэнергии)|(?P<gas>газа))\b",
+    re.I,
+)
+_RESOURCE_ATTRIBUTE = re.compile(
+    r"(?:(?:используем\w*|потребляем\w*|природного|питьевой|"
+    r"(?:холодной|горячей)(?:\s+и\s+(?:холодной|горячей))?)\s+)*",
+    re.I,
+)
+
+
+def metered_resources(text: str) -> set[str]:
+    """Выделяет только предметы учёта, включая перечисление в одном пункте."""
+    result = set()
+    for head in re.finditer(r"\b(?:прибор\w*\s+уч[её]та|сч[её]тчик\w*)\s+", text, re.I):
+        offset = head.end()
+        while True:
+            start = _RESOURCE_ATTRIBUTE.match(text, offset).end()
+            resource = _METERED_RESOURCE.match(text, start)
+            if not resource:
+                break
+            result.add(resource.lastgroup)
+            separator = re.match(r"\s*(?:,|и\b|или\b)\s*", text[resource.end() :], re.I)
+            if not separator:
+                break
+            offset = resource.end() + separator.end()
+    return result

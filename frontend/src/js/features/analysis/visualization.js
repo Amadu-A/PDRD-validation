@@ -242,10 +242,10 @@ function findingsForPage(
     page,
   );
 
-  // Гипотезы скрыты на чертеже, но сохраняют свою позицию в общем списке.
+  // Номер относится к видимой выдаче. Для доступа к данным остаётся finding_id.
   return payload.findings
+    .filter((finding) => finding.status !== "hypothesis")
     .map((finding, findingIndex) => ({ finding, findingIndex }))
-    .filter(({ finding }) => finding.status !== "hypothesis")
     .filter(
       ({
         finding,

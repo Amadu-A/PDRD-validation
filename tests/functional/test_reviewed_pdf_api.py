@@ -679,7 +679,7 @@ async def test_atomic_normative_basis_survives_review_codec_reopen_and_clickable
         )
         with fitz.open(stream=response.content, filetype="pdf") as document:
             text = "\n".join(page.get_text() for page in document)
-            assert "N-requirement-42" in text and "редакция 2025" in text
+            assert "N-requirement-42" not in text and "редакция 2025" in text
             assert "п. 4.2" in text and "Дословное исходное требование" in text
             links = [link.get("uri") for page in document for link in page.get_links()]
             assert (

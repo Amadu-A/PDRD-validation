@@ -113,6 +113,7 @@ class PdfFindingAnnotationRequest(
     )
     callout_box: PdfAnnotationBoundingBoxRequest | None = None
     origin: Literal["vlm", "manual"] = "vlm"
+    align_specification: bool = False
 
     @model_validator(mode="after")
     def validate_manual(self):
@@ -136,6 +137,7 @@ class PdfFindingAnnotationRequest(
             regions=tuple(region.to_domain() for region in self.regions),
             callout_box=self.callout_box.to_domain() if self.callout_box else None,
             origin=self.origin,
+            align_specification=self.align_specification,
         )
 
 

@@ -231,6 +231,66 @@ class SqlAlchemyNormativeRequirementRepository:
             )
         )
 
+    async def find_topics(self, section_id, document_ids, questions, limit):
+        """Разбирает корпус один раз на пакет, разделяет одинаковые пункты разных редакций."""
+        if not document_ids or not questions or limit < 1:
+            return []
+        rows = await self.session.execute(
+            text(
+                """
+                WITH selected AS MATERIALIZED (
+                 SELECT g.id, g.document_id, d.sha256, g.payload->'manifest'->>'document_code' AS code
+                 FROM knowledge.normative_requirement_generations g
+                 JOIN knowledge.normative_documents d ON d.id=g.document_id
+                 WHERE d.section_id=:section AND d.catalog_area='normative'
+                   AND d.id=ANY(CAST(:documents AS uuid[])) AND d.index_status='ready'
+                   AND coalesce(g.payload->'manifest'->>'document_code','') ~ '[0-9]{4}$'
+                   AND g.active AND g.state='ready' AND g.payload->>'source_sha256'=d.sha256
+                ), questions AS MATERIALIZED (
+                 SELECT DISTINCT q, tsvector_to_array(to_tsvector('russian', q)) AS words
+                 FROM unnest(CAST(:questions AS text[])) AS q
+                ), passages AS MATERIALIZED (
+                 SELECT DISTINCT ON (s.id, r.payload->>'clause', r.payload->>'source_text')
+                        r.generation_id, r.requirement_id, r.ordinal, s.code,
+                        r.payload->>'clause' AS clause, r.payload->>'source_text' AS quote
+                 FROM selected s JOIN knowledge.normative_requirements r ON r.generation_id=s.id
+                 WHERE r.payload->>'document_id'=CAST(s.document_id AS text)
+                   AND r.payload->>'source_sha256'=s.sha256 AND r.payload->>'document_code'=s.code
+                   AND r.payload->>'edition'=right(s.code,4) AND coalesce(r.payload->>'clause','')<>''
+                 ORDER BY s.id, r.payload->>'clause', r.payload->>'source_text', r.ordinal, r.requirement_id
+                ), corpus AS MATERIALIZED (
+                 SELECT generation_id, requirement_id, ordinal, code, clause,
+                        tsvector_to_array(to_tsvector('russian', quote)) AS words
+                 FROM passages
+                ), scored AS MATERIALIZED (
+                 SELECT q, c.*, cardinality(t.words) AS size,
+                        (SELECT count(*) FROM unnest(t.words) w WHERE w=ANY(c.words)) AS hits
+                 FROM questions t CROSS JOIN corpus c
+                 WHERE cardinality(t.words)>=3 AND c.words && t.words
+                ), per_clause AS (
+                 SELECT DISTINCT ON (q,code,clause) *
+                 FROM scored
+                 WHERE hits>=3 AND hits*5>=size*3
+                 ORDER BY q,code,clause,hits DESC,cardinality(words),ordinal,requirement_id
+                ), ranked AS (
+                 SELECT *,row_number() OVER (PARTITION BY q ORDER BY hits DESC,cardinality(words),code,clause) AS pos
+                 FROM per_clause
+                )
+                SELECT k.q, r.payload
+                FROM ranked k JOIN knowledge.normative_requirements r
+                 ON r.generation_id=k.generation_id AND r.requirement_id=k.requirement_id
+                WHERE pos<=:top ORDER BY k.q,pos
+                """
+            ),
+            {
+                "section": section_id,
+                "documents": list(document_ids),
+                "questions": list(questions),
+                "top": limit,
+            },
+        )
+        return [(q, payload) for q, payload in rows]
+
     async def count_requirements(self, generation_id: str) -> int:
         """Проверяет число записанных атомов перед публикацией."""
         return int(

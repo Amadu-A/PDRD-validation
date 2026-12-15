@@ -731,7 +731,7 @@ function appendFinding(
     createElement(
       "h4",
       "analysis-result__finding-title",
-      `№${index + 1} · ${findingPageLabel(finding, page)}`,
+      `${finding.status === "hypothesis" ? "Гипотеза" : "№" + (finding.display_number ?? index + 1)} · ${findingPageLabel(finding, page)}`,
     ),
   );
 
@@ -1215,8 +1215,8 @@ function appendFindings(
 
   const defaultPage = payload.page?.page_number ?? payload.selected_pages?.[0] ?? 1;
   findings.forEach((finding, index) => appendFinding(finding, index, defaultPage, section, jobId));
-  mountFindingList(section);
   parent.append(section);
+  mountFindingList(section, parent);
 }
 
 

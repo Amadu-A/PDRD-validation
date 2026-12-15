@@ -55,7 +55,8 @@ def mount_prompt_snapshots(
                 document, token = reference.split(".", 1)
                 document_id = UUID(document)
                 headers = {"X-PDRD-Prompt-Token": token}
-                required = set(PROMPTS)
+                # Архивные снимки предшествуют появлению читателя легенды.
+                required = set(PROMPTS) - {"graphics.legend"}
             async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
                 response = await client.get(
                     f"{gateway_url.rstrip('/')}/internal/v1/prompt-snapshots/{document_id}",
@@ -68,6 +69,10 @@ def mount_prompt_snapshots(
                 (texts or not equipment)
                 and (
                     not required.issubset(texts)
+                    or (
+                        "graphics.legend" in texts
+                        and not isinstance(texts["graphics.legend"], str)
+                    )
                     or any(not isinstance(texts[key], str) for key in required)
                 )
             ):

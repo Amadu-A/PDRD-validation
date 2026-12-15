@@ -113,12 +113,17 @@ def test_fire_demand_does_not_invent_identity_of_protected_objects(other_kind):
 
 
 @pytest.mark.parametrize(
-    "old,new", [("таблице 2", "таблице 2"), ("таблице 2", "таблице 3")]
+    "old,new,expected",
+    [
+        ("таблице 2", "таблице 2", 0),
+        ("таблице 2", "таблице 3", 0),
+        ("непроизводственного назначения", "производственного назначения", 1),
+    ],
 )
 async def test_reference_discovery_from_real_page_without_model_or_canned_finding(
-    old, new
+    old, new, expected
 ):
-    """Реальная ошибка ссылки обнаруживается; исправление исходного адреса убирает ровно её."""
+    """Сравниваем адреса только в применимом разделе с тем же назначением."""
     report = document_engineering_report(
         source_pages(lambda text: text.replace(old, new)), "reference-proof"
     )
@@ -131,7 +136,7 @@ async def test_reference_discovery_from_real_page_without_model_or_canned_findin
         )
     )
     _, final, metrics = await finalize(*drafts)
-    assert len(final) == (1 if old == new else 0)
+    assert len(final) == expected
     assert metrics["vlm_call_count"] == 0
     if final:
         assert "таблица 2" in final[0].comment and "таблица 3" in final[0].comment

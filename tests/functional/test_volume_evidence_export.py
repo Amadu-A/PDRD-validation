@@ -112,8 +112,8 @@ def test_one_complete_question_and_round_trip_to_every_stamp(reviewed):
         == 2
     )
     aa, rr = review if reviewed else (ann, report)
-    assert len(rr.findings) == 1 and rr.findings[0].title.startswith("№27 ")
-    assert len(aa) == 22 and {x.number for x in aa} == {27}
+    assert len(rr.findings) == 1 and rr.findings[0].title.startswith("№1 ")
+    assert len(aa) == 22 and {x.number for x in aa} == {1}
     rr = PdfTextReport(
         **{
             k: getattr(rr, k)

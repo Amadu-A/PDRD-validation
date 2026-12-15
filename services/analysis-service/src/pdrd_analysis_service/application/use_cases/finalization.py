@@ -61,6 +61,7 @@ from pdrd_analysis_service.domain.evidence_audit import (
     deterministic_table_discrepancy,
     diagnostic_language,
 )
+from pdrd_analysis_service.domain.structural_evidence import metered_resources
 
 _NORMATIVE_REFERENCE_PATTERN = re.compile(
     r"\b(?:ГОСТ|GOST|ПУЭ|PUE|СНиП|SNIP|СП)\b",
@@ -246,7 +247,20 @@ def _safe_generated_text(
             )
         )
     )
-    if normalized_generated and not invented and not unfinished:
+    numbers = r"(?<!\d)[+-]?\d+(?:[.,]\d+)*"
+    new_numbers = set(re.findall(numbers, normalized_generated)) - set(
+        re.findall(numbers, fallback)
+    )
+    new_glyphs = set(re.findall(r"[\u3400-\u9fff]", normalized_generated)) - set(
+        fallback
+    )
+    if (
+        normalized_generated
+        and not invented
+        and not unfinished
+        and not new_numbers
+        and not new_glyphs
+    ):
         return normalized_generated
 
     normalized_fallback = fallback.strip()
@@ -1504,6 +1518,23 @@ class FinalizeFindings:
         protected = bool(finding.basis_sources) and verified_programmatic_check(finding)
         if protected:
             selected_normative = finding.basis_sources
+        # Отдельные пункты одной страницы могут регулировать разные виды учёта.
+        # Ограничение касается только предложенных редактором дополнений.
+        mismatched = set()
+        if selected_normative and not protected:
+            subjects = metered_resources(f"{finding.comment}\n{finding.evidence}")
+            if subjects:
+                existing = {s.source_id for s in finding.basis_sources}
+                mismatched = {
+                    s.source_id
+                    for s in selected_normative
+                    if s.source_id not in existing
+                    and (resources := metered_resources(s.text))
+                    and resources.isdisjoint(subjects)
+                }
+                selected_normative = tuple(
+                    s for s in selected_normative if s.source_id not in mismatched
+                )
         kept_ids = {source.source_id for source in selected_normative}
         transitions = [
             {
@@ -1517,6 +1548,8 @@ class FinalizeFindings:
                 if protected and source.source_id in kept_ids
                 else "editor_selection"
                 if source.source_id in kept_ids
+                else "different_metered_resource"
+                if source.source_id in mismatched
                 else "not_selected_as_proof",
             }
             for source in available_normative.values()
@@ -1547,7 +1580,10 @@ class FinalizeFindings:
             )
         ).strip()
 
-        if guard_normative_free_text:
+        if guard_normative_free_text or any(
+            row.get("origin") == "vlm" and row.get("observations")
+            for row in finding.origin_assertions
+        ):
             comment = _safe_generated_text(
                 generated=comment,
                 fallback=finding.comment,

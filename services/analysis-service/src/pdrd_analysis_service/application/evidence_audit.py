@@ -313,6 +313,11 @@ def _question(assertion, audit):
             for item in observations
         )
     )
+    if first.property_type == "specification_note":
+        return (
+            f"В примечаниях к спецификации приведены записи. {values}. Уточнить, к каким позициям они относятся.",
+            "Сверить привязку примечаний к строкам спецификации.",
+        )
     subject = first.identifier
     prop = first.property_name
     limitation = {
@@ -447,6 +452,7 @@ def _audit_finding(finding, *, page_texts, stage):
         finding.comment + " " + finding.recommendation_draft
     )
     from pdrd_analysis_service.domain.structural_evidence import (
+        addressed_counterevidence,
         section_continuation,
         structural_counterevidence,
     )
@@ -454,6 +460,19 @@ def _audit_finding(finding, *, page_texts, stage):
     counterevidence = structural_counterevidence(
         finding.comment, finding.evidence, page_texts
     )
+    if not counterevidence and not (
+        finding.basis_sources
+        or finding.technical_assignment_basis_sources
+        or finding.user_package_basis_sources
+    ):
+        counterevidence = addressed_counterevidence(
+            finding.origin_assertions,
+            page=finding.page,
+            page_text=page_texts.get(finding.page, ""),
+            specification_notes=bool(
+                assertion and assertion.property_key.startswith("specification_note:")
+            ),
+        )
     continuation = section_continuation(
         finding.comment, page=finding.page, page_texts=page_texts
     )

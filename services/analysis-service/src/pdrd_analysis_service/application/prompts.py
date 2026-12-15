@@ -19,6 +19,11 @@ from pdrd_analysis_service.application.prompt_catalog import (
     has_prompt_snapshot,
     instruction,
 )
+from pdrd_analysis_service.application.sheet import (
+    current_sheet,
+    page_input,
+    reading_instruction,
+)
 from pdrd_analysis_service.domain.analysis import (
     DocumentContextSource,
     ExperienceSource,
@@ -39,7 +44,7 @@ def _native_text_for_prompt(text: str) -> str:
     """Убирает PDF-отступы, сохраняя все строки; геометрия передаётся отдельными полями."""
     return "\n".join(
         re.sub(r"[ \t]+", " ", line).strip()
-        for line in text.splitlines()
+        for line in page_input(text).splitlines()
         if line.strip()
     )
 
@@ -120,16 +125,19 @@ def build_page_understanding_prompt(
         else ""
     )
 
-    return instruction(
-        "understanding.page",
-        page_number=page_number,
-        heuristic_page_type=heuristic_page_type,
-        combined_mode=combined_mode,
-        page_text=_native_text_for_prompt(extracted_text),
-        document_instruction=document_instruction,
-        equipment_instruction=equipment_instruction,
-        graphical_instruction=graphical_instruction,
-    ).strip()
+    return (
+        instruction(
+            "understanding.page",
+            page_number=page_number,
+            heuristic_page_type=heuristic_page_type,
+            combined_mode=combined_mode,
+            page_text=_native_text_for_prompt(extracted_text),
+            document_instruction=document_instruction,
+            equipment_instruction=equipment_instruction,
+            graphical_instruction=graphical_instruction,
+        ).strip()
+        + reading_instruction()
+    )
 
 
 def build_normative_check_prompt(
@@ -247,6 +255,12 @@ def build_normative_check_prompt(
         for candidate in conflict_candidates
     ]
 
+    if current_sheet.get():
+        for fact in facts_payload.get("engineering_facts", []):
+            if fact.get("visual_regions"):
+                fact.pop("source_regions", None)
+            if fact.get("row_label") == fact.get("subject_name"):
+                fact.pop("row_label", None)
     facts_json = json.dumps(
         _compact_context(facts_payload),
         ensure_ascii=False,
@@ -256,6 +270,35 @@ def build_normative_check_prompt(
         ),
     )
 
+    if current_sheet.get():
+        sheet = current_sheet.get()
+        for source in (
+            *normative_sources,
+            *technical_assignment_sources,
+            *user_package_sources,
+        ):
+            if len(source.text) > normative_text_limit:
+                sheet.omitted[source.source_id] = {
+                    "original": len(source.text),
+                    "sent": normative_text_limit,
+                    "reason": "normative_text_limit",
+                }
+        # Полная карточка источника остаётся на сервере. Ссылка только на дословно равный текст.
+        by_text = {}
+        for row in normative_payload:
+            for field in (
+                "document_id",
+                "section_id",
+                "source_sha256",
+                "chunk_index",
+                "score",
+            ):
+                row.pop(field, None)
+            text = row["text"]
+            if text in by_text:
+                row["text"] = "Тот же текст, что у " + by_text[text]
+            else:
+                by_text[text] = row["source_id"]
     normative_json = json.dumps(
         normative_payload,
         ensure_ascii=False,
@@ -314,10 +357,33 @@ def build_normative_check_prompt(
         extracted_text,
     )
 
+    plan_rows = _compact_context(
+        engineering_plan_for_prompt(hypotheses, page_facts, page_number)
+    )
+    if current_sheet.get():
+        questions = {}
+        facts_by_id = {
+            f["fact_id"]: f for f in facts_payload.get("engineering_facts", [])
+        }
+        for row in plan_rows:
+            question = row.get("question")
+            if question and question in questions:
+                del row["question"]
+                row["question_ref"] = questions[question]
+            elif question:
+                questions[question] = row["hypothesis_id"]
+            assertion = row.get("assertion", {})
+            refs = assertion.get("observations", [])
+            if len(refs) == 1 and (linked := facts_by_id.get(refs[0].get("fact_id"))):
+                for key, source in (
+                    ("evidence", "evidence_text"),
+                    ("value", "value_raw"),
+                    ("unit", "unit_raw"),
+                ):
+                    if key in row and row[key] == linked.get(source):
+                        del row[key]
     hypotheses_json = json.dumps(
-        _compact_context(
-            engineering_plan_for_prompt(hypotheses, page_facts, page_number)
-        ),
+        plan_rows,
         ensure_ascii=False,
         default=list,
         separators=(",", ":"),
@@ -346,7 +412,7 @@ def build_normative_check_prompt(
         user_package_json=user_package_json,
         document_instruction=document_instruction,
         normative_json=normative_json,
-    ).strip()
+    ).strip() + reading_instruction(check=True)
 
 
 def build_experience_query(

@@ -2,6 +2,7 @@
 
 """Повторная проверка и объединение готовых текстов на тех же исходных фактах."""
 
+import re
 from dataclasses import replace
 
 from pdrd_analysis_service.application.evidence_audit import (
@@ -12,6 +13,75 @@ from pdrd_analysis_service.application.use_cases.document_context import (
     merge_cross_page_findings,
 )
 from pdrd_analysis_service.domain.analysis import FinalFinding, FindingDraft
+
+_DOCUMENT_REFERENCE = re.compile(
+    r"\b(?:ГОСТ(?:\s+Р)?|GOST(?:\s+R)?|СП|SP|СНиП|ПУЭ)\s*\d[\d./-]*", re.I
+)
+_NORMATIVE_ASSERTION = re.compile(
+    r"устанавлива\w*|регламентир\w*|распространя\w*|предписыва\w*|"
+    r"не применим|долж\w* применя|ссылк\w* [^.]{0,80}ошибоч",
+    re.I,
+)
+
+
+def _addressed_review(draft: FindingDraft, original: FindingDraft) -> FindingDraft:
+    """Сохраняет предмет проверки без неподтверждённой интерпретации цитат редактором."""
+    if draft.status != "needs_review":
+        return draft
+    quotes = tuple(
+        dict.fromkeys(
+            obs["quote"].strip()
+            for source in original.origin_assertions
+            if source.get("origin") == "vlm"
+            for obs in source.get("observations") or ()
+            if isinstance(obs, dict)
+            and obs.get("address")
+            and not obs.get("ambiguous")
+            and isinstance(obs.get("quote"), str)
+            and obs["quote"].strip()
+        )
+    )
+    if not quotes:
+        return draft
+    reason = None
+    review = f"{draft.comment} {original.comment}"
+    references = [q for q in quotes if _DOCUMENT_REFERENCE.search(q)]
+    if references and not draft.basis_sources and _NORMATIVE_ASSERTION.search(review):
+        # Упоминание документа в проекте не является источником текста его требований.
+        subject = next((q for q in quotes if q not in references), "")
+        scope = f" для «{subject}»" if subject else ""
+        comment = (
+            f"Уточнить применимость ссылки «{references[0]}»{scope}. "
+            "Содержание требования и применимость редакции не подтверждены."
+        )
+        action = "Указать применимый пункт и проверить его область действия."
+        reason = "unverified_standard_scope"
+    elif (
+        len(quotes) == 2
+        and all(re.search(r"отм\.|отметк", q, re.I) for q in quotes)
+        and re.search(r"опечатк|ошибоч|вместо|заменить", review, re.I)
+        and len({re.sub(r"[\d.,\s+-]", "", q.casefold()) for q in quotes}) > 1
+        and not draft.basis_sources
+        and not draft.document_context_basis_sources
+    ):
+        comment = (
+            f"Сопоставлены «{quotes[0]}» и «{quotes[1]}». "
+            "Уточнить, к каким точкам и элементам относятся отметки и должны ли они совпадать."
+        )
+        action = "Проверить привязку точек и систему высот до изменения значений."
+        reason = "elevation_points_require_verification"
+    if reason:
+        return replace(
+            draft,
+            comment=comment,
+            evidence=" / ".join(quotes),
+            recommendation_draft=action,
+            origin_assertions=(
+                *draft.origin_assertions,
+                {"origin": "addressed_review", "reason": reason},
+            ),
+        )
+    return draft
 
 
 def audit_final_findings(
@@ -71,7 +141,7 @@ def audit_final_findings(
             equipment_documentation_basis_sources=final.equipment_documentation_basis_sources,
             origin_assertions=(*final.origin_assertions, *output_trace),
         )
-        draft = finalize_evidence_candidate(draft)
+        draft = _addressed_review(finalize_evidence_candidate(draft), original)
         diagnostic = diagnostic_record(draft)
         if diagnostic is not None:
             rejected.append({**diagnostic, "stage": "post_finalization_evidence_audit"})

@@ -20,14 +20,52 @@ from pdrd_document_service.infrastructure.pdf.review_style import (
     annotation_palette,
     pinned_font_size,
 )
+from pdrd_document_service.infrastructure.pdf.row_anchor import automatic_regions
 from pdrd_document_service.infrastructure.pdf.sidebar import (
     SidebarCard,
     card_html,
     card_style,
     extend_right,
+    link_coordinates,
     plan_cards,
     summary_text,
 )
+
+
+def _marker_spaces(page, regions):
+    """На плотной странице ищет светлое поле рядом с каждой отдельной рамкой."""
+    boxes = [r for group in regions for r in group]
+    if len({tuple(r) for r in boxes}) <= 6 and all(
+        len(group) <= 3 for group in regions
+    ):
+        return {}
+    scale = min(1.0, 2048 / max(page.rect.width, page.rect.height))
+    pixels = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY)
+    result = {}
+    occupied = list(boxes)
+    for r in boxes:
+        for x, y in (
+            (r.x0 - 20, r.y0),
+            (r.x1 + 1, r.y0),
+            (r.x0, r.y0 - 11),
+            (r.x0, r.y1 + 1),
+            (r.x1 - 19, r.y0 - 11),
+            (r.x1 - 19, r.y1 + 1),
+        ):
+            space = fitz.Rect(x, y, x + 19, y + 10)
+            if not page.rect.contains(space) or any(
+                t.intersects(space) for t in occupied
+            ):
+                continue
+            if all(
+                pixels.pixel(i, j)[0] > 232
+                for i in range(math.floor(x * scale), math.ceil((x + 19) * scale))
+                for j in range(math.floor(y * scale), math.ceil((y + 10) * scale))
+            ):
+                result[id(r)] = space
+                occupied.append(space)
+                break
+    return result
 
 
 class _PdfReportWriter:
@@ -113,11 +151,31 @@ class _PdfReportWriter:
                 )
                 for field in finding.fields
             )
+            positions = []
+            x = 0
+            line = 0
+            for source, rect, point, label in links:
+                width = self._text_width(label, font_size=9.5) + 12
+                if x + width > self._PAGE_WIDTH - 2 * self._MARGIN:
+                    line += 1
+                    x = 0
+                positions.append((line, x, width, source, rect, point, label))
+                x += width
+            title_lines = len(
+                list(
+                    self._wrap(
+                        finding.title,
+                        font_size=11,
+                        available_width=self._PAGE_WIDTH - 2 * self._MARGIN,
+                    )
+                )
+            )
             height = (
-                24
+                16 * title_lines
+                + 16
                 + lines * 13.3
                 + 2.5 * len(finding.fields)
-                + 18 * math.ceil(len(links) / 10)
+                + (19 * (line + 1) if links else 0)
             )
             if (
                 self._y
@@ -140,24 +198,26 @@ class _PdfReportWriter:
                     field,
                 )
 
-            for index, (source, rect, point, label) in enumerate(links):
-                if index % 10 == 0:
-                    if self._y + 18 > self._PAGE_HEIGHT - self._MARGIN:
+            previous = -1
+            for line, offset, width, source, rect, point, label in positions:
+                if line != previous:
+                    if self._y + 19 > self._PAGE_HEIGHT - self._MARGIN:
                         self._new_page()
-                    self._y += 18
-                x = self._MARGIN + 50 * (index % 10)
+                    self._y += 19
+                    previous = line
+                x = self._MARGIN + offset
                 y = self._y - 7
                 self._page.insert_text(
                     (x, y),
                     label,
                     fontname=self._FONT_NAME,
-                    fontsize=8,
+                    fontsize=9.5,
                     color=(0.08, 0.3, 0.6),
                 )
                 self._page.insert_link(
                     {
                         "kind": fitz.LINK_GOTO,
-                        "from": fitz.Rect(x, y - 10, x + 48, y + 3),
+                        "from": fitz.Rect(x, y - 11, x + width - 2, y + 3),
                         "page": source,
                         "to": point,
                     }
@@ -171,7 +231,13 @@ class _PdfReportWriter:
                             "to": anchor[1],
                         }
                     )
-            self._y += 6.0
+            self._page.draw_line(
+                (self._MARGIN, self._y),
+                (self._PAGE_WIDTH - self._MARGIN, self._y),
+                color=(0.81, 0.85, 0.9),
+                width=0.55,
+            )
+            self._y += 15.0
         self._highlight = False
 
         if report.limitations:
@@ -507,13 +573,17 @@ class PyMuPdfAnnotationWriter:
                     page = document[page_number - 1]
                     original_rect = fitz.Rect(page.rect)
                     # Фиксируем visual bbox ДО изменения ширины и матриц страницы.
+                    rows = {}
                     regions = [
                         tuple(
                             self._annotation_rect(page=page, bbox=bbox)[0]
-                            for bbox in dict.fromkeys(annotation.regions)
+                            for bbox in dict.fromkeys(
+                                automatic_regions(page, annotation, rows)
+                            )
                         )
                         for annotation in page_annotations
                     ]
+                    markers = _marker_spaces(page, regions)
                     base_font = self._card_font_size(page)
                     entries = []
                     for annotation in page_annotations:
@@ -537,6 +607,7 @@ class PyMuPdfAnnotationWriter:
                     cards, extra_width = plan_cards(original_rect, entries)
                     operation = "extend_page_boxes"
                     page = extend_right(page, extra_width)
+                    link_matrix = link_coordinates(page)
                     for annotation, visual_regions, card in zip(
                         page_annotations, regions, cards, strict=True
                     ):
@@ -545,6 +616,7 @@ class PyMuPdfAnnotationWriter:
                             page=page,
                             annotation=annotation,
                             visual_regions=visual_regions,
+                            markers=markers,
                             card=card,
                         )
 
@@ -552,16 +624,18 @@ class PyMuPdfAnnotationWriter:
                             targets.setdefault(annotation.number, []).append(
                                 (
                                     page_number - 1,
-                                    self._visual_rect_to_annotation(
-                                        page=page, rect=card.rect
+                                    card.rect * link_matrix if i == 0 else None,
+                                    area.tl * link_matrix,
+                                    (
+                                        f"Стр. {page_number}"
+                                        + (
+                                            f" (+{len(visual_regions) - 1})"
+                                            if len(visual_regions) > 1
+                                            else ""
+                                        )
                                     )
                                     if i == 0
-                                    else None,
-                                    self._visual_rect_to_annotation(
-                                        page=page, rect=area
-                                    ).tl,
-                                    f"PDF {page_number}"
-                                    + (f".{i + 1}" if len(visual_regions) > 1 else ""),
+                                    else f"·{i + 1}",
                                 )
                             )
 
@@ -616,6 +690,7 @@ class PyMuPdfAnnotationWriter:
         page: fitz.Page,
         annotation: PdfFindingAnnotation,
         visual_regions: tuple[fitz.Rect, ...],
+        markers: dict,
         card: SidebarCard,
     ) -> None:
         """Сохраняет исходные области и связывает каждую с карточкой в правой зоне."""
@@ -629,10 +704,31 @@ class PyMuPdfAnnotationWriter:
             rectangle.set_border(width=1.2)
             rectangle.set_colors(stroke=self._ANNOTATION_COLOR)
             rectangle.update(opacity=0.8)
-            self._add_connector(
-                page=page, region=visual_region, card=card.rect, annotation=annotation
-            )
+            if (space := markers.get(id(visual_region))) is not None:
+                self._add_marker(page, annotation, space)
+            else:
+                self._add_connector(
+                    page=page,
+                    region=visual_region,
+                    card=card.rect,
+                    annotation=annotation,
+                )
         self._add_callout_card(page=page, annotation=annotation, card=card)
+
+    def _add_marker(self, page, annotation, region):
+        """Ставит короткий номер на свободном поле у рамки без диагонали через весь чертёж."""
+        label = page.add_freetext_annot(
+            self._visual_rect_to_annotation(page=page, rect=region),
+            str(annotation.number),
+            fontsize=8,
+            rotate=page.rotation,
+            text_color=self._ANNOTATION_COLOR,
+            border_width=0,
+            align=1,
+        )
+        label.set_info(
+            title=f"Замечание №{annotation.number}", subject="PDRD Validation"
+        )
 
     def _add_connector(
         self,

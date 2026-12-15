@@ -50,7 +50,7 @@ function element(tag, text = null, className = "") {
 }
 
 /** Перемещает существующие карточки, сохраняя их DOM, контролы и подписки Review. */
-export function mountFindingList(section) {
+export function mountFindingList(section, report = null) {
   sequence += 1;
   const panel = element("div", null, "analysis-result__finding-controls");
   const selectors = {};
@@ -59,7 +59,7 @@ export function mountFindingList(section) {
     severity: ["Серьёзность", { all: "Все", ...SEVERITY_LABELS }],
     status: ["Подтверждение системой", { all: "Все", ...CONFIRMATION_LABELS }],
     decision: ["Решение человека", { all: "Все", pending: "Ожидает решения", accepted: "Принято", rejected: "Отклонено" }],
-    sort: ["Сортировать по", { pending_first: "Сначала ожидающие решения", discovery: "Порядку обнаружения", page: "Номеру страницы", category: "Категории", severity: "Серьёзности", status: "Статусу подтверждения", decision: "Решению инженера" }],
+    sort: ["Сортировать по", { discovery: "Порядку обнаружения", pending_first: "Сначала ожидающие решения", page: "Номеру страницы", category: "Категории", severity: "Серьёзности", status: "Статусу подтверждения", decision: "Решению инженера" }],
     direction: ["Порядок", { asc: "Прямой", desc: "Обратный" }],
   };
   for (const [key, [label, values]] of Object.entries(options)) {
@@ -75,7 +75,7 @@ export function mountFindingList(section) {
   const reset = element("button", "Сбросить фильтры", "analysis-result__finding-reset"); reset.type = "button";
   reset.addEventListener("click", () => {
     for (const key of ["category", "severity", "status", "decision"]) selectors[key].value = "all";
-    selectors.sort.value = "pending_first"; selectors.direction.value = "asc"; refresh();
+    selectors.sort.value = "discovery"; selectors.direction.value = "asc"; refresh();
   });
   panel.append(reset);
   const counter = element("p", "", "analysis-result__finding-counter"); counter.setAttribute("role", "status");
@@ -92,6 +92,7 @@ export function mountFindingList(section) {
     });
     const filters = Object.fromEntries(["category", "severity", "status", "decision"].map((key) => [key, selectors[key].value]));
     const visible = selectFindingEntries(entries, filters, selectors.sort.value, selectors.direction.value);
+    refreshNumbers(section.parentElement || report, visible, entries);
     const visibleNodes = new Set(visible.map((entry) => entry.node));
     for (const entry of entries) { entry.node.hidden = !visibleNodes.has(entry.node); }
     for (const entry of [...visible, ...entries.filter((item) => !visibleNodes.has(item.node))]) list.append(entry.node);
@@ -100,4 +101,46 @@ export function mountFindingList(section) {
   }
   refreshers.set(section, refresh); refresh();
   return { refresh, selectors, counter, list };
+}
+
+
+/** Меняет лишь видимые подписи. ID, индекс доказательства и координаты Review неизменны. */
+function refreshNumbers(root, visible, entries) {
+  const numbers = new Map(), ids = new Set();
+  for (const { node } of entries) {
+    const id = node.dataset.findingId || node.dataset.manualFindingId;
+    if (id) ids.add(id);
+  }
+  let number = 0;
+  for (const { node, status } of visible) {
+    if (status === "hypothesis") continue;
+    number += 1;
+    const id = node.dataset.findingId || node.dataset.manualFindingId;
+    if (id) numbers.set(id, number);
+    const title = node.querySelector(".analysis-result__finding-title");
+    if (title) title.textContent = title.textContent.replace(/^№?\d+/, (prefix) =>
+      (prefix.startsWith("№") ? "№" : "") + number);
+  }
+  const layers = [
+    ...(root?.querySelectorAll?.("[data-finding-id]") || []),
+    ...(root?.querySelectorAll?.("[data-manual-overlay-id]") || []),
+  ];
+  for (const item of layers) {
+    const id = item.dataset.findingId || item.dataset.manualOverlayId;
+    if (item.dataset.findingReportCard !== undefined || !ids.has(id)) continue;
+    const value = numbers.get(id);
+    if (!item.style) continue;
+    item.style.visibility = value ? "" : "hidden";
+    if (!value) continue;
+    if (item.dataset.manualPage) item.dataset.displayNumber = String(value);
+    for (const selector of [".analysis-result__annotation-number", ".analysis-result__bbox-number"]) {
+      const badge = item.querySelector(selector);
+      if (badge) badge.textContent = String(value);
+    }
+    for (const label of item.querySelectorAll("[title]")) {
+      if (/Полное замечание №\d+/.test(label.title)) {
+        label.title = label.title.replace(/№\d+/, "№" + value);
+      }
+    }
+  }
 }

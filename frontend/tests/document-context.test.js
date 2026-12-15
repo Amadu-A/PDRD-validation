@@ -153,7 +153,7 @@ test("номер карточки на всех листах не меняетс
   }));
   const report = drawingReport([...preceding, finding]);
   const numbers = report.querySelectorAll(".analysis-result__annotation-number");
-  assert.deepEqual(numbers.map((node) => String(node.textContent)), ["27", "27"]);
+  assert.deepEqual(numbers.map((node) => String(node.textContent)), ["23", "23"]);
 });
 
 test("карточка содержит конкретный текст и рабочие ссылки N/T/U/D без классификации", (t) => {

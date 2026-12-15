@@ -61,3 +61,52 @@ async def crop_pdf(
     finally:
         await file.close()
     return {"images": [base64.b64encode(content).decode("ascii") for content in images]}
+
+
+class SheetRequest(BaseModel):
+    """Идентификация исходника по переданному обзору, без URL и доступа к файловой системе."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    image_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    page_number: int = Field(ge=1)
+    regions: list[Box] = Field(default_factory=list, max_length=4)
+
+
+@router.post("/reading")
+async def read_sheet(
+    spec: SheetRequest,
+    container: Annotated[ApplicationContainer, Depends(get_container)],
+) -> dict:
+    """Возвращает только запрошенный лист либо до четырёх рендеров из его оригинала."""
+    record = (
+        container.sheets.lookup(spec.image_sha256, spec.page_number)
+        if container.sheets
+        else None
+    )
+    if not record:
+        raise HTTPException(404, "Исходный лист недоступен. Повторите извлечение PDF.")
+    content, layout = record
+    if not spec.regions:
+        return layout
+    if not container.crop_pdf:
+        raise HTTPException(503, "Рендер области недоступен.")
+    try:
+        images = container.crop_pdf.execute(
+            content=content,
+            page_number=spec.page_number,
+            regions=tuple(
+                PdfNormalizedBoundingBox(**b.model_dump()) for b in spec.regions
+            ),
+        )
+    except ValueError as error:
+        raise HTTPException(422, "Некорректная область листа.") from error
+    return {
+        "page_id": layout["page_id"],
+        "bounds": [
+            container.crop_pdf.renderer.bounds(
+                layout["geometry"], PdfNormalizedBoundingBox(**b.model_dump())
+            )
+            for b in spec.regions
+        ],
+        "images": [base64.b64encode(i).decode("ascii") for i in images],
+    }

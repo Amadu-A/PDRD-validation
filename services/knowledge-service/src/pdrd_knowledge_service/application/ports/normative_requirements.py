@@ -77,6 +77,16 @@ class NormativeRequirementRepository(Protocol):
         """Читает кандидатов только из активных поколений доступных документов."""
         ...
 
+    async def find_topics(
+        self,
+        section_id: UUID,
+        document_ids: tuple[UUID, ...],
+        questions: tuple[str, ...],
+        limit: int,
+    ) -> list[tuple[str, dict]]:
+        """Ищет пункты по терминам темы в пределах выбранных активных редакций."""
+        ...
+
     async def count_requirements(self, generation_id: str) -> int:
         """Подтверждает полноту записанных порций перед публикацией."""
         ...

@@ -29,6 +29,7 @@ from pdrd_analysis_service.application.ports.normative_protocol import (
 from pdrd_analysis_service.application.ports.vision_model import (
     VisionModelError,
 )
+from pdrd_analysis_service.application.sheet import use_sheet
 from pdrd_analysis_service.application.stage_transport import (
     STAGE_RESPONSE_BYTES,
     archive_stage_items,
@@ -486,20 +487,23 @@ async def understand_page_controlled(
     )
 
     try:
-        facts, metrics = await container.understand_page.execute(
-            use_document_context=request.use_document_context,
-            use_equipment_web_search=request.use_equipment_web_search,
-            page_number=request.page_number,
-            heuristic_page_type=(request.heuristic_page_type),
-            extracted_text=(request.extracted_text),
-            **(
-                {"equipment_specification": request.equipment_specification}
-                if request.equipment_specification is not None
-                else {}
-            ),
-            **({"should_stop": should_stop} if should_stop is not None else {}),
-            image_bytes=image,
-        )
+        async with use_sheet(
+            getattr(container, "sheet_reader", None), image, request.page_number
+        ):
+            facts, metrics = await container.understand_page.execute(
+                use_document_context=request.use_document_context,
+                use_equipment_web_search=request.use_equipment_web_search,
+                page_number=request.page_number,
+                heuristic_page_type=(request.heuristic_page_type),
+                extracted_text=(request.extracted_text),
+                **(
+                    {"equipment_specification": request.equipment_specification}
+                    if request.equipment_specification is not None
+                    else {}
+                ),
+                **({"should_stop": should_stop} if should_stop is not None else {}),
+                image_bytes=image,
+            )
 
     except SpecificationCancelled as error:
         raise HTTPException(
@@ -658,46 +662,51 @@ async def check_norms_controlled(
         )
 
     try:
-        (
-            summary,
-            findings,
-            metrics,
-        ) = await container.check_page_against_norms.execute(
-            page_number=request.page_number,
-            extracted_text=(request.extracted_text),
-            page_facts=(request.page_facts.to_domain()),
-            normative_sources=tuple(
-                source.to_domain() for source in request.normative_sources
-            ),
-            technical_assignment_sources=tuple(
-                source.to_domain() for source in request.technical_assignment_sources
-            ),
-            conflict_candidates=tuple(
-                candidate.to_domain() for candidate in request.conflict_candidates
-            ),
-            user_package_sources=tuple(
-                source.to_domain() for source in request.user_package_sources
-            ),
-            document_context_sources=tuple(
-                source.to_domain() for source in request.document_context_sources
-            ),
-            **(
-                {
-                    "project_context_sources": tuple(
-                        source.to_domain() for source in request.project_context_sources
-                    )
-                }
-                if request.project_context_sources
-                else {}
-            ),
-            image_bytes=image,
-            normative_system_prompt=(request.normative_system_prompt),
-            **(
-                {"check_cancellation": check_cancellation}
-                if check_cancellation is not None
-                else {}
-            ),
-        )
+        async with use_sheet(
+            getattr(container, "sheet_reader", None), image, request.page_number
+        ):
+            (
+                summary,
+                findings,
+                metrics,
+            ) = await container.check_page_against_norms.execute(
+                page_number=request.page_number,
+                extracted_text=(request.extracted_text),
+                page_facts=(request.page_facts.to_domain()),
+                normative_sources=tuple(
+                    source.to_domain() for source in request.normative_sources
+                ),
+                technical_assignment_sources=tuple(
+                    source.to_domain()
+                    for source in request.technical_assignment_sources
+                ),
+                conflict_candidates=tuple(
+                    candidate.to_domain() for candidate in request.conflict_candidates
+                ),
+                user_package_sources=tuple(
+                    source.to_domain() for source in request.user_package_sources
+                ),
+                document_context_sources=tuple(
+                    source.to_domain() for source in request.document_context_sources
+                ),
+                **(
+                    {
+                        "project_context_sources": tuple(
+                            source.to_domain()
+                            for source in request.project_context_sources
+                        )
+                    }
+                    if request.project_context_sources
+                    else {}
+                ),
+                image_bytes=image,
+                normative_system_prompt=(request.normative_system_prompt),
+                **(
+                    {"check_cancellation": check_cancellation}
+                    if check_cancellation is not None
+                    else {}
+                ),
+            )
 
     except VisionModelError as error:
         raise HTTPException(

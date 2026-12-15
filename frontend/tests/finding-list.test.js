@@ -62,11 +62,22 @@ test("панель сохраняет узлы и слушатели; пусто
       const card = new FakeElement("article");
       card.dataset = { findingReportCard: "", findingDiscoveryIndex: String(row.index), findingCategory: row.category,
         findingSeverity: row.severity, findingStatus: row.status, reviewDecision: row.decision, reviewPage: String(row.page) };
+      const title = new FakeElement("h4");
+      title.className = "analysis-result__finding-title";
+      title.textContent = "№72 · Вывод";
+      card.dataset.findingId = "id-" + row.index;
+      card.append(title);
       card.addEventListener("click", () => { card.clicked = true; }); section.append(card); return card;
     });
     const panel = mountFindingList(section);
     panel.selectors.category.value = "marking"; panel.selectors.category.dispatch("change");
     assert.equal(panel.counter.textContent, "Показано 2 из 4 замечаний");
+    assert.equal(cards[0].children[0].textContent, "№1 · Вывод");
+    assert.equal(cards[2].children[0].textContent, "№2 · Вывод");
+    panel.selectors.direction.value = "desc"; panel.selectors.direction.dispatch("change");
+    assert.equal(cards[2].children[0].textContent, "№1 · Вывод");
+    assert.equal(cards[2].dataset.findingId, "id-2");
+    assert.equal(cards[2].dataset.findingDiscoveryIndex, "2");
     assert.equal(cards[1].hidden, true); cards[0].click(); assert.equal(cards[0].clicked, true);
     panel.selectors.status.value = "hypothesis"; panel.selectors.status.dispatch("change");
     assert.equal(panel.counter.textContent, "Показано 0 из 4 замечаний");

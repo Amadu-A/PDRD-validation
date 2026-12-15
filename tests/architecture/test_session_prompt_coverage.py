@@ -13,6 +13,7 @@ _SOURCE = Path("services/analysis-service/src/pdrd_analysis_service")
 _STAGES = {
     "application/equipment_vision.py": "equipment.document",
     "application/graphical_refinement.py": "graphics.refine",
+    "application/sheet_detail.py": "graphics.legend",
     "application/specification_refinement.py": "specification.refine",
     "application/use_cases/document_context.py": "document.consistency",
     "application/use_cases/finalization.py": "finalization.findings",

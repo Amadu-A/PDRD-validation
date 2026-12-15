@@ -656,10 +656,14 @@ async def test_exact_candidates_pinned_to_selection_and_only_addressed_query():
     row = next(r for r in atomic_rows() if r.clause == "5.1").as_dict()
     assert row["clause"] == "5.1"
     lookup = AsyncMock(return_value=[row, dict(row, edition="2024")])
+    topic = "насосы и обеспечение резерва подачи воды"
+    blind = AsyncMock(
+        return_value=[(topic, dict(row, edition="2024")), (topic, row), (topic, row)]
+    )
     data = SimpleNamespace(
         sections=SimpleNamespace(get=AsyncMock(return_value=True)),
         documents=SimpleNamespace(list_by_ids=AsyncMock(return_value=[doc])),
-        requirements=SimpleNamespace(find_clauses=lookup),
+        requirements=SimpleNamespace(find_clauses=lookup, find_topics=blind),
     )
     uow = MagicMock()
     uow.__aenter__.return_value = data
@@ -671,7 +675,7 @@ async def test_exact_candidates_pinned_to_selection_and_only_addressed_query():
     )
     exact = "п. 5.1 СП 99.13330.2026"
     result = await use_case.execute_grouped(
-        [exact, "Соответствие сигнализации", exact],
+        [exact, "Соответствие сигнализации", exact, topic, topic],
         section_id=doc.section_id,
         document_ids=[doc.document_id],
     )
@@ -683,3 +687,7 @@ async def test_exact_candidates_pinned_to_selection_and_only_addressed_query():
     assert first.score == 0 and first.source_sha256 == doc.sha256 and first.page == 1
     assert first.point_id == row["point_id"]
     assert all(item.point_id != first.point_id for item in result[1].sources)
+    blind.assert_awaited_once_with(doc.section_id, (doc.document_id,), (topic,), 5)
+    assert result[3] == result[4]
+    assert result[3].sources[0] == first
+    assert sum(s.point_id == first.point_id for s in result[3].sources) == 1

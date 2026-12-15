@@ -15,6 +15,7 @@ from pdrd_analysis_service.application.ports.analysis_progress import (
 from pdrd_analysis_service.application.ports.normative_protocol import (
     NormativeProtocolWriter,
 )
+from pdrd_analysis_service.application.sheet import SheetReader
 from pdrd_analysis_service.application.use_cases import (
     AugmentProjectContext,
     BuildNormativeQueries,
@@ -50,6 +51,7 @@ from pdrd_analysis_service.infrastructure.normative_protocol import (
 from pdrd_analysis_service.infrastructure.normative_requirements import (
     HttpNormativeRequirementsReader,
 )
+from pdrd_analysis_service.infrastructure.sheet_reader import HttpSheetReader
 from pdrd_analysis_service.infrastructure.vllm import (
     VllmStructuredVisionModel,
 )
@@ -91,6 +93,7 @@ class ApplicationContainer:
     normative_protocol_writer: NormativeProtocolWriter | None = None
     vlm_runtime: VllmRuntime | None = None
     normative_checkpoints: NormativeCheckpoints | None = None
+    sheet_reader: SheetReader | None = None
 
 
 def build_container() -> ApplicationContainer:
@@ -144,6 +147,7 @@ def build_container() -> ApplicationContainer:
     )
 
     return ApplicationContainer(
+        sheet_reader=HttpSheetReader(settings.document_service_url),
         settings=settings,
         vlm_runtime=runtime,
         normative_checkpoints=NormativeCheckpoints(

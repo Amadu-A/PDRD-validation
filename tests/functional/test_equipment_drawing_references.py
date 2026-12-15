@@ -129,6 +129,7 @@ async def test_specification_brand_is_not_the_model_and_refs_survive_update():
     pages = [{"page_number": 18, "facts": {}}, table]
     (product,) = equipment_search_inputs(pages)
     assert (product["manufacturer"], product["model"]) == ("VALTEC", "VT.502.N.04")
+    assert table["facts"]["equipment_identities"][0]["item_type"] == "serial_equipment"
     assert "7.34" not in str(product)
     state = {"status": "completed", "revision": 1, "results": []}
     report = compare_equipment_stage(pages, state)

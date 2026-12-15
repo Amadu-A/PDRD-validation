@@ -30,8 +30,10 @@ from pdrd_api_gateway.application.ports.artifacts import (
     AnalysisArtifactStore,
 )
 from pdrd_api_gateway.application.report_evidence import (
-    conclusion_origin,
-    document_quotes,
+    card_support,
+    compact_proof,
+    display_limitations,
+    engineer_text,
     page_ranges,
 )
 from pdrd_api_gateway.application.use_cases.get_analysis_job import (
@@ -349,10 +351,10 @@ class GetAnalysisAnnotatedPdf:
 
         report_findings: list[AnalysisPdfReportFinding] = []
 
-        # Номер в исходном списке общий для отчёта, рамок интерфейса и PDF.
-        for index, finding in enumerate(raw_findings, start=1):
+        for finding in raw_findings:
             if not isinstance(finding, dict) or finding.get("status") == "hypothesis":
                 continue
+            index = len(report_findings) + 1
             page_number = (
                 cls._normalize_page(
                     finding.get(
@@ -405,7 +407,9 @@ class GetAnalysisAnnotatedPdf:
             )
             report_findings.append(
                 AnalysisPdfReportFinding(
-                    title=(f"№{index} · {page_label}"),
+                    title=(
+                        f"№{index} · {_CATEGORY_LABELS.get(finding.get('category'), 'Замечание')} · {page_label}"
+                    ),
                     fields=fields,
                 )
             )
@@ -430,6 +434,7 @@ class GetAnalysisAnnotatedPdf:
                     if len(pages) == 1
                     else f"№{index}",
                     regions=annotation_regions,
+                    align_specification=bool(annotation_regions) and len(pages) == 1,
                 )
             )
             evidence_locations = finding.get("evidence_locations", [])
@@ -465,38 +470,13 @@ class GetAnalysisAnnotatedPdf:
             findings_count=len(report_findings),
         )
 
-        limitations = result.get(
-            "limitations",
-            [],
-        )
-
-        if not isinstance(
-            limitations,
-            list,
-        ):
-            limitations = []
-
         report = AnalysisPdfReport(
-            title="Отчёт анализа PDRD",
+            title="Инженерная проверка проекта",
             metadata=metadata,
-            summary=str(
-                result.get(
-                    "summary",
-                    "",
-                )
-                or ""
-            ),
-            findings=tuple(
-                report_findings,
-            ),
-            limitations=tuple(
-                str(
-                    limitation,
-                )
-                for limitation in limitations
-                if str(
-                    limitation,
-                ).strip()
+            summary="",
+            findings=tuple(report_findings),
+            limitations=display_limitations(
+                result.get("limitations"), result.get("pages")
             ),
         )
 
@@ -524,22 +504,9 @@ class GetAnalysisAnnotatedPdf:
             finding,
         )
 
-        lines = [
-            cls._shorten_text(
-                summary,
-                limit=220,
-            ),
-        ]
-
+        lines = [engineer_text(summary)]
         if source_label:
-            lines.append(
-                "Норматив: "
-                + cls._shorten_text(
-                    source_label,
-                    limit=150,
-                )
-            )
-
+            lines.append("Норматив: " + source_label)
         return "\n".join(line for line in lines if line)
 
     @classmethod
@@ -574,7 +541,9 @@ class GetAnalysisAnnotatedPdf:
 
         normalized_comment = " ".join(comment.casefold().split())
 
-        if evidence and normalized_comment.startswith(_GENERIC_FINDING_PREFIX):
+        if compact_proof(evidence) and normalized_comment.startswith(
+            _GENERIC_FINDING_PREFIX
+        ):
             return evidence
 
         return comment or evidence or "Текст замечания не передан."
@@ -633,443 +602,118 @@ class GetAnalysisAnnotatedPdf:
 
         return ""
 
-    @staticmethod
-    def _shorten_text(
-        value: str,
-        *,
-        limit: int,
-    ) -> str:
-        """Ограничивает только visible callout text, не popup/report."""
-        normalized = " ".join(
-            str(
-                value,
-            ).split()
-        )
-
-        if (
-            len(
-                normalized,
-            )
-            <= limit
-        ):
-            return normalized
-
-        return (
-            normalized[
-                : max(
-                    0,
-                    limit - 1,
-                )
-            ].rstrip()
-            + "…"
-        )
-
     @classmethod
-    def _finding_fields(
-        cls,
-        *,
-        finding: dict[
-            str,
-            Any,
-        ],
-        located: _LocatedFinding | None,
-        page_number: int,
-    ) -> tuple[
-        AnalysisPdfReportField,
-        ...,
-    ]:
-        """Формирует поля так же раздельно, как browser report."""
-        fields: list[AnalysisPdfReportField] = []
-        kinds = [
-            kind
-            for kind, key in (
-                ("D", "document_context_basis_sources"),
-                ("N", "basis_sources"),
-                ("T", "technical_assignment_basis_sources"),
-                ("U", "user_package_basis_sources"),
-                ("E", "experience_sources"),
-                ("EQ", "equipment_documentation_basis_sources"),
-            )
-            if finding.get(key)
-        ]
-        cls._append_field(
-            fields, "Источники", " ".join(f"[{kind}]" for kind in kinds) or "Инженерное"
-        )
-        cls._append_field(fields, "Вывод", conclusion_origin(finding))
-        quotes = document_quotes(finding.get("document_context_basis_sources") or ())
-        volume_role = any(
-            (entry.get("check") or {}).get("property_key") == "document_part_role"
-            for entry in finding.get("origin_assertions", [])
-            if isinstance(entry, dict)
-        )
-        if quotes and not volume_role:
-            cls._append_field(fields, "Контекст проверяемого PDF", quotes)
-
-        cls._append_field(
+    def _finding_fields(cls, *, finding, located, page_number):
+        """Выводит инженерный тезис и адреса. Полные исходные записи остаются в задании."""
+        fields = []
+        add = cls._append_field
+        text = engineer_text(cls._finding_display_text(finding))
+        add(
             fields,
             "Статус",
-            _STATUS_LABELS.get(
-                str(
-                    finding.get(
-                        "status",
-                        "",
-                    )
-                ),
-                str(
-                    finding.get(
-                        "status",
-                        "",
-                    )
-                    or "Не определён"
-                ),
-            ),
+            _STATUS_LABELS.get(finding.get("status"), "Требует проверки инженером"),
         )
-
-        severity = str(
-            finding.get(
-                "severity",
-                "",
+        add(fields, "Замечание", text)
+        proofs = [finding.get("evidence")]
+        for item in finding.get("document_context_basis_sources") or []:
+            if (
+                isinstance(item, dict)
+                and (quote := compact_proof(item.get("evidence_text")))
+                and item.get("page")
+            ):
+                proofs.append(f"Стр. {item['page']} · {quote}")
+        for label, value in card_support(
+            text,
+            finding.get("recommendation") or finding.get("recommendation_draft"),
+            proofs,
+        ):
+            add(fields, label, value)
+        if not finding.get("basis_sources"):
+            add(fields, "Нормативное основание", compact_proof(finding.get("basis")))
+            add(
+                fields,
+                "Нормативные источники",
+                cls._source_value(finding.get("normative_sources")),
             )
-        )
-
-        cls._append_field(
-            fields,
-            "Уровень",
-            _SEVERITY_LABELS.get(
-                severity,
-                severity or "Уровень не указан",
-            ),
-        )
-
-        category = str(
-            finding.get(
-                "category",
-                "",
-            )
-        )
-
-        cls._append_field(
-            fields,
-            "Категория",
-            _CATEGORY_LABELS.get(
-                category,
-                category or "—",
-            ),
-        )
-
-        cls._append_field(
-            fields,
-            "Замечание",
+        for key, fallback, label in (
             (
-                finding.get(
-                    "comment",
-                )
-                or finding.get(
-                    "message",
-                )
-                or finding.get(
-                    "issue_text",
-                )
-                or "Текст замечания не передан."
+                "technical_assignment_basis_sources",
+                "technical_assignment_sources",
+                "Требования технического задания",
             ),
-        )
-
-        cls._append_field(
-            fields,
-            "Основание на листе",
-            None
-            if volume_role
-            or (quotes and (finding.get("evidence") or "").strip() in quotes)
-            else finding.get("evidence"),
-        )
-
-        eq_sources = finding.get("equipment_documentation_basis_sources", [])
-        cls._append_field(
+            (
+                "user_package_basis_sources",
+                "user_package_sources",
+                "Пользовательские требования / документы",
+            ),
+        ):
+            add(
+                fields,
+                label,
+                cls._source_value(cls._preferred_sources(finding, key, fallback)),
+            )
+        equipment = finding.get("equipment_documentation_basis_sources") or []
+        add(
             fields,
             "Документация производителя [EQ]",
             "\n".join(
-                f"{source.get('manufacturer', '')} {source.get('model', '')}, "
-                f"ревизия {source.get('document_revision', '')}, "
-                f"стр. {source.get('page', '')}: "
-                f"{source.get('snippet', '')} "
-                f"[{source.get('source_url', '')}]"
-                for source in eq_sources
-                if isinstance(source, dict)
+                dict.fromkeys(
+                    " · ".join(
+                        filter(
+                            None,
+                            [
+                                str(src.get("manufacturer") or ""),
+                                str(src.get("model") or ""),
+                                str(src.get("document_revision") or ""),
+                                f"стр. {src['page']}" if src.get("page") else "",
+                                str(src.get("source_url") or ""),
+                            ],
+                        )
+                    )
+                    for src in equipment
+                    if isinstance(src, dict)
+                )
             ),
         )
-        details = finding.get("equipment_details") or {}
-        if isinstance(details, dict) and eq_sources:
-            cls._append_field(
+        detail = finding.get("equipment_details")
+        if equipment and isinstance(detail, dict) and detail.get("property_name"):
+            add(
                 fields,
                 "Сравнение оборудования",
-                f"{details.get('property_name', '')}: "
-                f"проект {details.get('project_value', '')} "
-                f"{details.get('project_unit', '')}; "
-                f"производитель {details.get('manufacturer_value', '')} "
-                f"{details.get('manufacturer_unit', '')}.",
+                f"{detail['property_name']} — проект {detail.get('project_value', '')} "
+                f"{detail.get('project_unit', '')}, производитель {detail.get('manufacturer_value', '')} "
+                f"{detail.get('manufacturer_unit', '')}.",
             )
-        cls._append_field(
-            fields,
-            "Нормативное основание",
-            finding.get(
-                "basis",
-            ),
-        )
-
-        cls._append_field(
-            fields,
-            "Нормативные источники",
-            cls._source_value(
-                # Проверенные адреса уже представлены отдельными полями с переходом к пункту.
-                [
-                    source
-                    for source in (finding.get("normative_sources") or ())
-                    if source not in (finding.get("basis_sources") or ())
-                ]
-            ),
-        )
-
-        cls._append_field(
-            fields,
-            "Требования технического задания",
-            cls._source_value(
-                cls._preferred_sources(
-                    finding,
-                    ("technical_assignment_basis_sources"),
-                    ("technical_assignment_sources"),
-                )
-            ),
-        )
-
-        cls._append_field(
-            fields,
-            ("Пользовательские требования / документы"),
-            cls._source_value(
-                cls._preferred_sources(
-                    finding,
-                    ("user_package_basis_sources"),
-                    "user_package_sources",
-                )
-            ),
-        )
-
-        cls._append_field(
-            fields,
-            "Контекст ПЗ",
-            cls._source_value(
-                finding.get(
-                    "project_context_sources",
-                    [],
-                ),
-            ),
-        )
-
-        cls._append_field(
-            fields,
-            "Рекомендация",
-            (
-                finding.get(
-                    "recommendation",
-                )
-                or finding.get(
-                    "recommendation_draft",
-                )
-                or ""
-            ),
-        )
-
-        confidence = finding.get(
-            "confidence",
-        )
-
-        if confidence is not None:
-            cls._append_field(
+        if not located or not located.regions:
+            add(
                 fields,
-                "Уверенность",
-                confidence,
+                "Локализация",
+                f"Точное место на листе {page_number} не определено.",
             )
-
-        if located is None:
-            localization = (
-                "Точное место автоматически "
-                "не локализовано. "
-                "PDF-аннотация размещена "
-                "на уровне "
-                f"листа {page_number}."
-            )
-
-        else:
-            localization = (
-                "PDF-аннотация размещена "
-                "по найденной области "
-                f"на листе {located.page_number}."
-            )
-
-        cls._append_field(
-            fields,
-            "Локализация",
-            localization,
-        )
-
-        return tuple(
-            fields,
-        )
+        return tuple(fields)
 
     @classmethod
     def _report_metadata(
         cls,
         *,
-        job_id: UUID,
-        result: dict[
-            str,
-            Any,
-        ],
-        source_mode: str,
-        pdf_file_name: str | None,
-        cad_file_name: str | None,
-        findings_count: int,
-    ) -> tuple[
-        AnalysisPdfReportField,
-        ...,
-    ]:
-        """Строит сводку анализа для appended report."""
-        fields: list[AnalysisPdfReportField] = []
-
+        job_id,
+        result,
+        source_mode,
+        pdf_file_name,
+        cad_file_name,
+        findings_count,
+    ):
+        """Сводка относится к видимым замечаниям и фактически проверенным страницам."""
+        fields = []
         cls._append_field(
-            fields,
-            "Задание",
-            job_id,
+            fields, "Документ", " · ".join(filter(None, [pdf_file_name, cad_file_name]))
         )
-
+        pages = result.get("selected_pages") or []
         cls._append_field(
-            fields,
-            "Режим",
-            _SOURCE_MODE_LABELS.get(
-                source_mode,
-                source_mode,
-            ),
+            fields, "Страницы", page_ranges(x for x in pages if isinstance(x, int))
         )
-
-        cls._append_field(
-            fields,
-            "PDF",
-            pdf_file_name,
-        )
-
-        cls._append_field(
-            fields,
-            "DWG/DXF",
-            cad_file_name,
-        )
-
-        selected_pages = result.get(
-            "selected_pages",
-        )
-
-        if (
-            isinstance(
-                selected_pages,
-                list,
-            )
-            and selected_pages
-        ):
-            cls._append_field(
-                fields,
-                "Страницы",
-                ", ".join(
-                    str(
-                        page,
-                    )
-                    for page in selected_pages
-                ),
-            )
-
-        cls._append_field(
-            fields,
-            "Проанализировано листов",
-            result.get(
-                "analyzed_pages",
-            ),
-        )
-
-        cls._append_field(
-            fields,
-            "Замечаний",
-            findings_count,
-        )
-
-        pipeline = result.get(
-            "pipeline",
-        )
-
-        if (
-            isinstance(
-                pipeline,
-                list,
-            )
-            and pipeline
-        ):
-            cls._append_field(
-                fields,
-                "Pipeline",
-                " → ".join(
-                    str(
-                        stage,
-                    )
-                    for stage in pipeline
-                ),
-            )
-
-        context = result.get(
-            "explanatory_note_context",
-        )
-
-        if isinstance(
-            context,
-            dict,
-        ):
-            if context.get(
-                "enabled",
-            ):
-                cls._append_field(
-                    fields,
-                    "Контекст ПЗ",
-                    "Включён",
-                )
-
-                start_page = context.get(
-                    "start_page",
-                )
-
-                end_page = context.get(
-                    "end_page",
-                )
-
-                if start_page and end_page:
-                    cls._append_field(
-                        fields,
-                        "Диапазон ПЗ",
-                        (f"{start_page}-{end_page}"),
-                    )
-
-                cls._append_field(
-                    fields,
-                    "Страниц ПЗ",
-                    context.get(
-                        "pages_count",
-                    ),
-                )
-
-            else:
-                cls._append_field(
-                    fields,
-                    "Контекст ПЗ",
-                    "Выключен",
-                )
-
-        return tuple(
-            fields,
-        )
+        cls._append_field(fields, "Замечаний", findings_count)
+        return tuple(fields)
 
     @classmethod
     def _locations_by_finding(
@@ -1282,93 +926,21 @@ class GetAnalysisAnnotatedPdf:
         ):
             return ""
 
-        result: list[str] = []
-
-        seen: set[str] = set()
-
-        for source in sources:
-            if not isinstance(
-                source,
-                dict,
-            ):
+        addresses = []
+        for src in sources:
+            if not isinstance(src, dict):
                 continue
-
-            source_name = str(
-                source.get(
-                    "source_file",
-                )
-                or source.get(
-                    "file_name",
-                )
-                or source.get(
-                    "source",
-                )
-                or source.get(
-                    "source_id",
-                )
-                or source.get(
-                    "document_id",
-                )
-                or source.get(
-                    "technical_assignment_id",
-                )
-                or "Источник"
-            )
-
-            parts = [
-                source_name,
-            ]
-
-            page = cls._normalize_page(
-                source.get(
-                    "page",
-                    source.get(
-                        "page_number",
-                    ),
-                )
-            )
-
-            if page is not None:
-                parts.append(
-                    f"стр. {page}",
-                )
-
-            point_id = source.get(
-                "point_id",
-            )
-
-            if point_id:
-                parts.append(
-                    f"п. {point_id}",
-                )
-
-            score = source.get(
-                "score",
-            )
-
-            if score is not None:
-                parts.append(
-                    f"score={score}",
-                )
-
-            value = ", ".join(
-                parts,
-            )
-
-            if value in seen:
-                continue
-
-            seen.add(
-                value,
-            )
-
-            result.append(
-                value,
-            )
-
-        return "\n".join(
-            result,
-        )
+            name = src.get("source_file") or src.get("file_name") or src.get("source")
+            page = cls._normalize_page(src.get("page") or src.get("page_number"))
+            point = str(src.get("point_id") or "")
+            parts = [str(name)] if name else []
+            if page:
+                parts.append(f"стр. {page}")
+            if re.fullmatch(r"[0-9]+(?:[.-][0-9]+)*", point):
+                parts.append(f"п. {point}")
+            if parts:
+                addresses.append(", ".join(parts))
+        return "\n".join(dict.fromkeys(addresses))
 
     @staticmethod
     def _append_field(

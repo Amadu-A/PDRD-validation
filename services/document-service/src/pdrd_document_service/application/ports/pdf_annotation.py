@@ -35,6 +35,7 @@ class PdfFindingAnnotation:
     ]
     callout_box: PdfNormalizedBoundingBox | None = None
     origin: Literal["vlm", "manual"] = "vlm"
+    align_specification: bool = False
 
 
 @dataclass(frozen=True, slots=True)

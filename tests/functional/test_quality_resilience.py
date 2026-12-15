@@ -36,7 +36,17 @@ async def test_raw_project_choices_add_reserve_and_protected_object_questions_pr
         )
         for page in fixture["pages"]
     )
-    report = document_engineering_report((*source_pages(), *extra), "native-pilot")
+    report = document_engineering_report(
+        (
+            *source_pages(
+                lambda text: text.replace(
+                    "непроизводственного назначения", "производственного назначения"
+                )
+            ),
+            *extra,
+        ),
+        "native-pilot",
+    )
     drafts = program_findings(report)
     _, final, metrics = await finalize(*drafts)
     checks = [

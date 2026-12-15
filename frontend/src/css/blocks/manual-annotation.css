@@ -155,6 +155,11 @@
   margin: 0;
 }
 
+.manual-annotation__card[data-display-number]::before {
+  content: "№" attr(data-display-number);
+  font-weight: var(--font-weight-semibold);
+}
+
 .manual-annotation__text {
   font-weight: var(--font-weight-semibold);
 }

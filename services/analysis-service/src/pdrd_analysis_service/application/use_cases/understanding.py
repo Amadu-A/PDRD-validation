@@ -16,6 +16,7 @@ from pdrd_analysis_service.application.ports.vision_model import (
     VisionModelOutputBudgetError,
 )
 from pdrd_analysis_service.application.prompt_catalog import instruction
+from pdrd_analysis_service.application.sheet import current_sheet
 from pdrd_analysis_service.application.specification_refinement import (
     RefineSpecification,
 )
@@ -160,6 +161,9 @@ class UnderstandPage:
             facts.document_facts,
             started,
         )
+        sheet = current_sheet.get()
+        if sheet and not sheet.addresses and sheet.layout.get("rasters"):
+            limited_reason = limited_reason or "raster_without_addressed_text"
         diagnostics["result"] = "incomplete" if limited_reason else "completed"
         diagnostics["limited_reason"] = limited_reason
         raw_rows = sum(

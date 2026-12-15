@@ -36,6 +36,7 @@ class AnalysisPdfAnnotation:
     ]
     callout_box: AnalysisBoundingBox | None = None
     origin: str = "vlm"
+    align_specification: bool = False
 
     def as_dict(
         self,
@@ -54,6 +55,8 @@ class AnalysisPdfAnnotation:
         }
         if self.callout_box is not None:
             result["callout_box"] = self.callout_box.as_dict()
+        if self.align_specification:
+            result["align_specification"] = True
         if self.origin != "vlm":
             result["origin"] = self.origin
         return result

@@ -28,6 +28,7 @@ from pdrd_analysis_service.domain.analysis import (
     GenerationMetrics,
     GenerationResult,
 )
+from pdrd_analysis_service.infrastructure.input_probe import capture_response
 from pdrd_analysis_service.infrastructure.vllm_diagnostics import (
     REASON_MESSAGES,
     provider_failure,
@@ -328,6 +329,14 @@ class VllmStructuredVisionModel:
                         json=request_payload,
                     )
 
+                    capture_response(
+                        response,
+                        stage=stage,
+                        attempt=attempt,
+                        estimate=estimated_tokens,
+                        counted=input_tokens,
+                        limit=context_limit,
+                    )
                     response.raise_for_status()
 
             except httpx.HTTPStatusError as error:
