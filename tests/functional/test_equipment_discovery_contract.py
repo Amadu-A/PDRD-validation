@@ -137,5 +137,6 @@ def test_shared_model_does_not_confirm_an_independent_position_without_project_p
     }
     rows = position_report(models, specification)
     assert rows[0]["status"] == "confirmed"
+    assert rows[0]["pages"] == rows[1]["pages"] == [26]
     assert rows[1]["status"] == "no_data"
     assert rows[1]["property_checks"][0]["status"] == "project_property_missing"

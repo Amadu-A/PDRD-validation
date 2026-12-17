@@ -519,3 +519,39 @@ async def test_confirmed_model_is_not_reprocessed_on_resume():
     await asyncio.gather(*service._tasks.values())
     assert all(model != "MODEL-0" for _, model in resolver.calls)
     assert repository.jobs[job_id]["results"][0]["facts"] == [{"value_raw": "12"}]
+
+
+@pytest.mark.parametrize("count", [20, 21])
+async def test_boundary_and_weak_duplicate_preserve_all_unique_searches(count):
+    """Лимит фоновой обработки не снижает доверие подтверждённого товара."""
+    repository, resolver = FakeRepository(), AttemptResolver()
+    service = SearchJobService(repository, resolver, max_vision_calls=0)
+    identity = EquipmentIdentity(
+        "Test", "EX-100", variant="A", article="001", confidence=0.97
+    )
+    values = [EquipmentIdentity("Test", f"Model-{i}") for i in range(count - 1)]
+    job = uuid4()
+    await service.start(
+        job,
+        [
+            identity,
+            *values,
+            EquipmentIdentity(
+                "Test",
+                "EX-100",
+                variant="A",
+                article="001",
+                confidence=0.58,
+                status="needs_review",
+            ),
+        ],
+        False,
+    )
+    await asyncio.gather(*service._tasks.values())
+    while (await repository.get(job))["status"] == "queued":
+        await service._run(job)
+    state = await repository.get(job)
+    assert len(state["results"]) == count
+    assert state["identities"][0]["confidence"] == 0.97
+    assert state["identities"][0]["status"] == "resolved"
+    assert state["identities"][0]["article"] == "001"

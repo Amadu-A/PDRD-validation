@@ -588,3 +588,54 @@ def test_disabled_document_context_does_not_apply_cover_scope_to_other_pages():
     )
     assert any("применимость" in f.comment for f in findings(*pages))
     assert not findings(*pages, enabled=False)
+
+
+def volume_stamps(count):
+    """Моделирует состав и повтор одного штампа на физических листах."""
+    code = "392/117-5-ИОС4.9"
+    manifest = (
+        "Обозначение Наименование Примечание\nТекстовая часть\nПояснительная записка\n"
+        "Графическая часть\nПлан оборудования\n"
+        + code
+        + "-С\n"
+        + "Строка комплекта\n" * 70
+    )
+    return findings(
+        DocumentPage(1, code, "", ()),
+        *(
+            DocumentPage(n, manifest if n == 2 else code, "", (), (word(code, 910, 1),))
+            for n in range(2, count + 2)
+        ),
+    )
+
+
+@pytest.mark.parametrize("count", [1, 10, 22, 100, 200])
+def test_volume_stamps_are_one_atomic_question(count):
+    """Повторение штампов не порождает новые вопросы и копии таблицы."""
+    import json
+    from dataclasses import asdict
+
+    from pdrd_analysis_service.application.use_cases.document_context import (
+        merge_cross_page_findings,
+    )
+
+    raw = volume_stamps(count)
+    assert len(raw) == 1
+    item = raw[0]
+    assert item.status == "needs_review" and not item.basis_sources
+    assert verified_programmatic_check(item)
+    assert "Строка комплекта" not in item.evidence
+    assert len(item.comment + item.evidence) < 600
+    assert {
+        loc["page"] for loc in item.evidence_locations if loc["visual_regions"]
+    } == set(range(2, count + 2))
+    assert len(item.evidence_locations) == count + 1
+    assert merge_cross_page_findings(page_findings={2: raw}, cross_findings=raw) == {
+        2: raw
+    }
+    if count == 200:
+        other = volume_stamps(100)[0]
+        for extract in (lambda obj: obj, lambda obj: obj["evidence_locations"]):
+            assert len(json.dumps(extract(asdict(item)))) <= 2.2 * len(
+                json.dumps(extract(asdict(other)))
+            )

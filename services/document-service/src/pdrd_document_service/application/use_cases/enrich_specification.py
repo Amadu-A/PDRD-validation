@@ -13,6 +13,7 @@ from pdrd_document_service.application.ports.specification_extraction import (
     SpecificationExtractor,
 )
 from pdrd_document_service.domain.external_specification import (
+    attach_drawing_references,
     bind_external_specification,
 )
 from pdrd_document_service.domain.pdf import PdfDocument, PdfPageType
@@ -139,4 +140,5 @@ class EnrichSpecification:
                 await self.artifacts.save(key, value)
                 specification["native_geometry_artifact_key"] = key
             enriched.append(replace(page, equipment_specification=specification))
+        attach_drawing_references(enriched)
         return replace(document, pages=tuple(enriched))

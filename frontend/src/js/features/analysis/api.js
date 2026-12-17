@@ -92,7 +92,12 @@ export async function getAnalysisStatus(
 export async function getAnalysisResult(
   jobId,
 ) {
-  return jobRequest(jobId, "/result");
+  return jobRequest(jobId, "/result", { headers: { "X-PDRD-Report-View": "compact" } });
+}
+
+/** Использует то же гостевое право или сессию, что и при первом открытии. */
+export function getFindingEvidence(jobId, index) {
+  return jobRequest(jobId, "/result?evidence_index=" + encodeURIComponent(index));
 }
 
 

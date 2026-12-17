@@ -22,7 +22,11 @@ from pdrd_api_gateway.infrastructure.equipment_export import HttpEquipmentExport
 from pdrd_api_gateway.infrastructure.equipment_search import EquipmentSearchClient
 from pdrd_api_gateway.transport.http.dependencies import get_container
 from pdrd_api_gateway.transport.http.identity_authorization import VerifiedIdentity
+from pdrd_api_gateway.transport.http.project_bundle import project_bundle
 from pdrd_api_gateway.transport.http.request_actor import authenticated_actor
+from pdrd_api_gateway.transport.http.routers.analysis_pdf_exports import (
+    get_analysis_annotated_pdf,
+)
 from pdrd_api_gateway.transport.http.routers.review import (
     invoke,
     require_review_channel,
@@ -180,10 +184,14 @@ async def export_equipment_report(
     request: Request,
     container: Annotated[ApplicationContainer, Depends(get_container)],
     revision: int,
+    include_report: bool = False,
 ) -> Response:
     """Выгружает именно закреплённую версию доступного анализа, включая фоновый EQ."""
     await _document_id(container, job_id)
     bundle = request.url.path.endswith(".zip")
+    if bundle and include_report:
+        pdf = await get_analysis_annotated_pdf(job_id, container)
+        return await project_bundle(container, job_id, revision, pdf.body)
     try:
         proposal = await build_equipment_update(container).execute(
             job_id=job_id, revision=revision

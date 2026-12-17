@@ -2,6 +2,7 @@
 
 """Реестр физического оборудования и осторожное сопоставление EQ Facts."""
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -46,6 +47,10 @@ class EquipmentOccurrence:
     units: str = ""
     project_code: str = ""
     under: str = ""
+    occurrence_id: str = ""
+    link_status: str = "confirmed"
+    recognition_confidence: float = 1.0
+    original_identity: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +72,20 @@ class InventoryItem:
     search_reference: str = ""
 
     @property
+    def product_id(self) -> str:
+        """Фиксирует товар независимо от числа листов, позиций и условий применения."""
+        return _address(
+            "product",
+            (
+                self.item_type,
+                *self.key,
+                self.occurrences[0].occurrence_id
+                if not self.model and self.occurrences
+                else "",
+            ),
+        )
+
+    @property
     def key(self) -> tuple[str, str, str]:
         """Возвращает ключ для единственного внешнего поиска."""
         return equipment_key(
@@ -78,9 +97,81 @@ class InventoryItem:
         )
 
 
+def _address(prefix, value):
+    """Получает стабильный адрес исходного объекта без публикации текста в логах."""
+    data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return prefix + "-" + sha256(data.encode()).hexdigest()[:24]
+
+
+def _strong(raw):
+    """Слабое чтение не подтверждает привязку другого вхождения."""
+    return bool(
+        raw.get("model")
+        and float(raw.get("confidence") or 0) >= 0.75
+        and raw.get("model_status", "confirmed") == "confirmed"
+        and (
+            raw.get("status") == "resolved"
+            or (
+                not raw.get("manufacturer")
+                and raw.get("manufacturer_status") == "unknown"
+            )
+        )
+    )
+
+
+def _compatible_incomplete(raw, target):
+    """Разрешает только однозначную связь по марке либо артикулу изготовителя."""
+    if raw.get("item_type", "serial_equipment") != target.get(
+        "item_type", "serial_equipment"
+    ):
+        return False
+    if not raw.get("model") and not (raw.get("manufacturer") and raw.get("article")):
+        return False
+    for field in ("manufacturer", "model", "variant", "article", "search_reference"):
+        value = raw.get(field)
+        if value and identity_token(str(value)) != identity_token(
+            str(target.get(field) or "")
+        ):
+            return False
+    return True
+
+
+def _link_partial_groups(groups):
+    """Сопоставляет пропуски только с одной наиболее полной сильной записью."""
+
+    def rank(row):
+        return sum(
+            bool(row.get(k))
+            for k in ("manufacturer", "model", "variant", "article", "search_reference")
+        )
+
+    strong = {
+        key: max((row for row, _ in values if _strong(row)), key=rank)
+        for key, values in groups.items()
+        if any(_strong(row) for row, _ in values)
+    }
+    for key, entries in tuple(groups.items()):
+        raw = entries[0][0]
+        matches = [
+            k
+            for k, other in strong.items()
+            if k != key
+            and rank(other) > rank(raw)
+            and _compatible_incomplete(raw, other)
+        ]
+        if len(matches) == 1 and matches[0] in groups:
+            target = matches[0]
+            groups[target].extend(
+                (entry, replace(occurrence, link_status="candidate"))
+                for entry, occurrence in entries
+            )
+            del groups[key]
+
+
 def build_inventory(pages: Sequence[Mapping[str, Any]]) -> tuple[InventoryItem, ...]:
     """Группирует вхождения без потери листа, параметров и областей."""
-    groups: dict[tuple[str, str, str], list[tuple[dict, EquipmentOccurrence]]] = {}
+    groups: dict[tuple[str, ...], list[tuple[dict, EquipmentOccurrence]]] = {}
+    selected = {page.get("page_number") for page in pages}
     for page in pages:
         page_number = int(page.get("page_number", 0))
         facts = page.get("facts", page)
@@ -105,12 +196,36 @@ def build_inventory(pages: Sequence[Mapping[str, Any]]) -> tuple[InventoryItem, 
                 article,
                 str(identity.get("search_reference") or ""),
             )
+            identity_fields = {
+                key: identity.get(key)
+                for key in (
+                    "manufacturer",
+                    "model",
+                    "variant",
+                    "article",
+                    "status",
+                    "confidence",
+                    "model_status",
+                    "manufacturer_status",
+                    "search_reference",
+                    "item_type",
+                    "variant_kind",
+                    "search_name",
+                    "specification_item_id",
+                )
+                if key in identity
+            }
             occurrence = EquipmentOccurrence(
+                link_status="confirmed" if _strong(identity) else "candidate",
+                recognition_confidence=float(identity.get("confidence") or 0),
+                original_identity=identity_fields,
                 page=page_number,
                 object_ref=str(identity.get("object_ref") or ""),
                 evidence_text=str(identity.get("evidence_text") or ""),
                 visual_regions=tuple(identity.get("visual_regions") or ()),
-                parameters=tuple(identity.get("parameters") or ()),
+                parameters=tuple(
+                    p for p in (identity.get("parameters") or ()) if isinstance(p, dict)
+                ),
                 article=str(identity.get("article") or ""),
                 equipment_type=str(identity.get("equipment_type") or ""),
                 source_row_ids=tuple(identity.get("source_row_ids") or ()),
@@ -120,8 +235,17 @@ def build_inventory(pages: Sequence[Mapping[str, Any]]) -> tuple[InventoryItem, 
                 under=str(identity.get("under") or ""),
             )
             # Неполные обозначения остаются отдельными неоднозначными объектами.
+            key = (*key, str(identity.get("item_type") or "serial_equipment"))
             if not model:
-                key = (*key, str(page_number), occurrence.object_ref)
+                key = (
+                    *key,
+                    str(page_number),
+                    occurrence.object_ref,
+                    str(
+                        identity.get("specification_item_id")
+                        or occurrence.evidence_text
+                    ),
+                )
             if identity.get("extraction_method") == "pdf_table":
                 regions = identity.get("source_regions") or []
                 for source_page in sorted(
@@ -147,15 +271,67 @@ def build_inventory(pages: Sequence[Mapping[str, Any]]) -> tuple[InventoryItem, 
                     groups.setdefault(key, []).append((identity, physical))
             else:
                 groups.setdefault(key, []).append((identity, occurrence))
+            if identity.get("extraction_method") == "spec_service":
+                for link in identity.get("drawing_references") or ():
+                    if (
+                        not isinstance(link, dict)
+                        or type(link.get("page")) is not int
+                        or link["page"] not in selected
+                        or link["page"] == page_number
+                        or not isinstance(link.get("bbox"), dict)
+                        or not isinstance(link.get("object_ref"), str)
+                    ):
+                        continue
+                    # Одна выноска доказывает наличие марки, но не режим и свойства изделия.
+                    label = link["object_ref"]
+                    part = replace(
+                        occurrence,
+                        page=link["page"],
+                        object_ref=label,
+                        evidence_text=label,
+                        visual_regions=(link["bbox"],),
+                        parameters=(),
+                        quantity="",
+                        units="",
+                        link_status="candidate",
+                        recognition_confidence=0.0,
+                        original_identity={
+                            **identity_fields,
+                            "status": "needs_review",
+                            "confidence": 0.0,
+                        },
+                    )
+                    groups[key].append((identity, part))
 
+    _link_partial_groups(groups)
     inventory: list[InventoryItem] = []
     for entries in groups.values():
-        first = entries[0][0]
-        confidence = min(float(raw.get("confidence") or 0) for raw, _ in entries)
-        resolved = (
-            all(raw.get("status") == "resolved" for raw, _ in entries)
-            and confidence >= 0.75
+        first = max(
+            (raw for raw, part in entries if part.link_status == "confirmed"),
+            key=lambda raw: float(raw.get("confidence") or 0),
+            default=entries[0][0],
         )
+        confidence = float(first.get("confidence") or 0)
+        resolved = first.get("status") == "resolved" and _strong(first)
+        addresses = {}
+        for _raw, part in entries:
+            oid = _address(
+                "occurrence",
+                (
+                    part.page,
+                    part.object_ref,
+                    part.source_row_ids,
+                    part.visual_regions,
+                    part.evidence_text,
+                    part.parameters,
+                    part.project_code,
+                    part.under,
+                    part.quantity,
+                    part.units,
+                    part.original_identity,
+                ),
+            )
+            addresses.setdefault(oid, replace(part, occurrence_id=oid))
         inventory.append(
             InventoryItem(
                 manufacturer=str(first.get("manufacturer") or "").strip(),
@@ -163,15 +339,11 @@ def build_inventory(pages: Sequence[Mapping[str, Any]]) -> tuple[InventoryItem, 
                 variant=str(first.get("variant") or "").strip(),
                 status="resolved" if resolved else "needs_review",
                 confidence=confidence,
-                occurrences=tuple(occurrence for _, occurrence in entries),
+                occurrences=tuple(addresses.values()),
                 variant_kind=str(first.get("variant_kind") or "execution"),
-                model_status=(
-                    "confirmed"
-                    if all(
-                        raw.get("model_status", "confirmed") == "confirmed"
-                        for raw, _ in entries
-                    )
-                    else "needs_review"
+                model_status=str(
+                    first.get("model_status")
+                    or ("confirmed" if resolved else "needs_review")
                 ),
                 manufacturer_status=str(first.get("manufacturer_status") or "explicit"),
                 article=str(first.get("article") or "").strip(),
@@ -185,7 +357,7 @@ def build_inventory(pages: Sequence[Mapping[str, Any]]) -> tuple[InventoryItem, 
     variants: dict[tuple[str, str, str], set[str]] = {}
     for item in inventory:
         for occurrence in item.occurrences:
-            if occurrence.object_ref:
+            if occurrence.object_ref and occurrence.link_status == "confirmed":
                 base = (*item.key[:2], _token(occurrence.object_ref))
                 variants.setdefault(base, set()).add(item.key[2])
     ambiguous = {base for base, values in variants.items() if len(values) > 1}
@@ -270,9 +442,13 @@ class Comparison:
     mode: str = ""
     condition: str = ""
     configuration: str = ""
+    occurrence_id: str = ""
 
 
 _PROPERTY_ALIASES = {
+    "dimension_l": ("габарит l", "габаритная длина l"),
+    "dimension_h": ("габарит h", "габаритная высота h"),
+    "dimension_b": ("габарит b", "габаритная ширина b"),
     "outer_diameter": ("наружный диаметр", "outer diameter"),
     "nominal_diameter": ("номинальный диаметр", "условный диаметр", "nominal diameter"),
     "rated_pressure": ("номинальное давление", "rated pressure"),
@@ -380,7 +556,11 @@ def _property(value: str) -> str:
     """Принимает только известные явно различимые параметры."""
     text = _token(value)
     for kind, aliases in _PROPERTY_ALIASES.items():
-        if text == kind or any(alias in text for alias in aliases):
+        if text == kind or (
+            text in aliases
+            if kind.startswith("dimension_")
+            else any(alias in text for alias in aliases)
+        ):
             return kind
     return ""
 
@@ -418,7 +598,8 @@ def _quantity(value: str, unit: str) -> tuple[str, Decimal, Decimal] | None:
     unit_info = _UNIT_SCALE.get(_token(unit).replace(" ", ""))
     if unit_info is None:
         return None
-    clean = value.strip().replace("−", "-")
+    clean = value.strip().replace("−", "-").replace("…", "...")
+    clean = re.sub(r"^[–—](?=\d)", "-", clean)
     clean = re.sub(r"^от\s+", "", clean, flags=re.I)
     clean = re.sub(r"\s*(?:до|~)\s*", "...", clean, flags=re.I)
     clean = re.sub(r"(?<=\d)-(?=\d)", "...", clean)
@@ -480,7 +661,7 @@ def _value(value: str, unit: str, property_name: str) -> tuple | None:
         quantity = _quantity(value, unit)
         expected = (
             "length"
-            if property_name.startswith("mounting_")
+            if property_name.startswith(("mounting_", "dimension_"))
             or property_name
             in {"diameter", "wall_thickness", "outer_diameter", "nominal_diameter"}
             else "voltage"
@@ -548,6 +729,8 @@ def compare_equipment(
         return ()
     comparisons: list[Comparison] = []
     for occurrence in item.occurrences:
+        if occurrence.link_status != "confirmed":
+            continue
         for parameter in occurrence.parameters:
             if not isinstance(parameter, dict):
                 continue
@@ -558,7 +741,11 @@ def compare_equipment(
                 continue
             project_value = str(parameter.get("value_raw") or "")
             project_unit = str(parameter.get("unit_raw") or "")
-            project_quantity = _value(project_value, project_unit, property_name)
+            lower_bound = re.match(r"^(?:не\s+менее|>=|≥)\s*", project_value, re.I)
+            numeric_value = (
+                project_value[lower_bound.end() :] if lower_bound else project_value
+            )
+            project_quantity = _value(numeric_value, project_unit, property_name)
             if project_quantity is None:
                 continue
             for fact in facts:
@@ -667,6 +854,26 @@ def compare_equipment(
                     explanation = (
                         "Условия применения характеристики не сопоставлены с проектом."
                     )
+                elif (
+                    lower_bound
+                    and isinstance(maker_low, Decimal)
+                    and project_quantity[1] == project_quantity[2]
+                ):
+                    if maker_low >= project_quantity[1]:
+                        status = "matched"
+                        explanation = "Нижний предел производителя удовлетворяет минимуму проекта."
+                    elif maker_high < project_quantity[1]:
+                        status = "mismatch_candidate"
+                        explanation = (
+                            "Даже верхняя граница производителя ниже минимума проекта."
+                        )
+                    else:
+                        status = "needs_review"
+                        applicability_status = "not_proven"
+                        reason_code = "operating_point_unknown"
+                        explanation = (
+                            "Требуется рабочая точка в диапазоне изготовителя."
+                        )
                 elif _fits(project_quantity, maker_quantity):
                     status = "matched"
                     explanation = "Проектное значение соответствует подтверждённым значениям производителя."
@@ -707,6 +914,7 @@ def compare_equipment(
                         candidate_id="EQ-" + sha256(stable.encode()).hexdigest()[:20],
                         status=status,
                         page=occurrence.page,
+                        occurrence_id=occurrence.occurrence_id,
                         object_ref=occurrence.object_ref,
                         property_name=property_name,
                         project_value=project_value,
@@ -735,7 +943,7 @@ def compare_equipment(
 
 def inventory_payload(items: Sequence[InventoryItem]) -> list[dict]:
     """Готовит JSON без потери физических вхождений."""
-    return [asdict(item) for item in items]
+    return [{**asdict(item), "product_id": item.product_id} for item in items]
 
 
 def equipment_property_checks(

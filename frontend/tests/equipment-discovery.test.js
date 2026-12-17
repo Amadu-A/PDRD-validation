@@ -25,7 +25,10 @@ test("кандидат, сравнение и кнопки PDF/ZIP видны б
     const component = appendEquipmentReport(new FakeElement(), { positions: [row], revision: 7, search_status: "incomplete" }, { jobId: "job", autoUpdates: false });
     let nodes = collect(component.root);
     assert.ok(nodes.some((node) => node.textContent === "Скачать отчёт EQ (PDF)"));
-    assert.ok(nodes.some((node) => node.textContent === "Скачать документы EQ (ZIP)"));
+    assert.ok(!nodes.some((node) => node.textContent === "Скачать отчёт с паспортами"));
+    const ready = appendEquipmentReport(new FakeElement(), { positions: [row], revision: 8, search_status: "completed" }, { jobId: "job", autoUpdates: false });
+    assert.ok(collect(ready.root).some(node => node.textContent === "Скачать отчёт с паспортами"));
+    ready.dispose();
     nodes.find((node) => node.textContent === "Подробности проверки" && node.tagName === "BUTTON").click();
     nodes = collect(component.root);
     assert.ok(nodes.some((node) => node.textContent.includes("Другая модель")));
@@ -34,4 +37,37 @@ test("кандидат, сравнение и кнопки PDF/ZIP видны б
     assert.equal(nodes.filter((node) => node.tagName === "IMG").length, 0);
     component.dispose();
   } finally { globalThis.document = previous; }
+});
+
+test("комплект запрашивает редакцию EQ, выбранную при показе кнопки", async () => {
+  const prior = globalThis.document;
+  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  const urls = [];
+  try {
+    const ready = appendEquipmentReport(new FakeElement(), {
+      positions: [{ model: "DRC-100B", status: "not_checked" }], revision: 13, search_status: "completed",
+    }, { jobId: "job", autoUpdates: false, fetchImpl: async url => { urls.push(url); return { ok: false }; } });
+    collect(ready.root).find(node => node.textContent === "Скачать отчёт с паспортами").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(urls, ["/api/v1/analyses/job/equipment-search/documents.zip?revision=13&include_report=true"]);
+    ready.dispose();
+  } finally { globalThis.document = prior; }
+});
+
+
+test("итог с пропусками имеет явную маркировку, пока идёт поиск ZIP недоступен", async () => {
+  const prior = globalThis.document;
+  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  try {
+    const report = { positions: [{ model: "ABC", status: "not_checked" }] };
+    const saved = { report, revision: 5, search: { status: "incomplete", revision: 5 }, bundle_status: "partial" };
+    const view = appendEquipmentReport(new FakeElement(), { ...report, revision: 4, search_status: "running" }, {
+      jobId: "job", autoUpdates: false, fetchImpl: async () => ({ ok: true, json: async () => saved }),
+    });
+    const buttons = () => collect(view.root).filter(node => node.textContent?.startsWith("Скачать отчёт с паспортами"));
+    assert.deepEqual(buttons(), []);
+    await view.refresh();
+    assert.deepEqual(buttons().map(node => node.textContent), ["Скачать отчёт с паспортами (неполная проверка)"]);
+    view.dispose();
+  } finally { globalThis.document = prior; }
 });

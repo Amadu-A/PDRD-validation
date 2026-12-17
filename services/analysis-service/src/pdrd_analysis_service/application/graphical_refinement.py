@@ -75,9 +75,8 @@ class RefineGraphicalFacts:
             if fact is not None and str(target.get("question", "")).strip():
                 targets.append((fact, str(target["question"])))
         candidates = [*targets, *((fact, "") for fact in facts.document_facts)]
+        seen = set()
         for index, (fact, question) in enumerate(candidates, 1):
-            if attempted >= self.max_crops:
-                break
             if not question and (
                 not fact.identifier
                 or not re.search(
@@ -100,6 +99,22 @@ class RefineGraphicalFacts:
                 continue
             if should_stop is not None and await should_stop():
                 raise SpecificationCancelled
+            identity = (
+                tuple(region[k] for k in ("x_min", "y_min", "x_max", "y_max")),
+                question or fact.property_type,
+            )
+            if identity in seen:
+                continue
+            seen.add(identity)
+            if attempted >= self.max_crops:
+                trace_candidate(
+                    "graphical_refinement",
+                    f"p{page_number}-g{index}",
+                    page=page_number,
+                    decision="unreadable",
+                    reason="crop_budget_exhausted",
+                )
+                continue
             attempted += 1
             try:
                 crop = await self.cropper.crop(image_bytes, region)

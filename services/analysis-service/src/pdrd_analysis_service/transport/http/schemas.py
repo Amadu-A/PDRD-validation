@@ -493,6 +493,7 @@ class FindingDraftPayload(FindingProvenancePayload):
     basis_sources: list[NormativeSourcePayload,]
 
     experience_query: str
+    normative_query: str = ""
 
     technical_assignment_source_ids: list[str,] = Field(
         default_factory=list,
@@ -540,6 +541,7 @@ class FindingDraftPayload(FindingProvenancePayload):
             basis=self.basis,
             basis_sources=tuple(source.to_domain() for source in self.basis_sources),
             experience_query=(self.experience_query),
+            normative_query=self.normative_query,
             technical_assignment_source_ids=tuple(
                 self.technical_assignment_source_ids,
             ),

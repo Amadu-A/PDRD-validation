@@ -31,7 +31,15 @@ async def test_real_reference_passes_http_contract_and_finalization_without_gene
         ),
         finalize_findings=FinalizeFindings(model, 4000, 8, 1000, 0.5),
     )
-    pages = [page for page in source_pages() if page.page == 20]
+    pages = [
+        page
+        for page in source_pages(
+            lambda text: text.replace(
+                "непроизводственного назначения", "производственного назначения"
+            )
+        )
+        if page.page == 20
+    ]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:

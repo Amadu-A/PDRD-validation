@@ -131,6 +131,7 @@ def evaluate_decisions(
     for item in grounded:
         if item.fact.relation == "topic_reference":
             key = (
+                normalize_label(item.fact.scope_condition),
                 engineering_object_key(item.fact),
                 item.page,
             )
@@ -356,6 +357,7 @@ def _design_basis_questions(
             scope_key(fact),
             fact.value_raw,
             fact.unit_raw,
+            item.fact_id if storage else "",
         )
         if key in seen:
             continue
@@ -425,7 +427,15 @@ def _design_basis_questions(
             missing += ("operating_mode",)
         if not missing:
             continue
-        observations = (item, *(other for other in related if other != item))
+        observations = (
+            item,
+            *(
+                other
+                for other in related
+                if other != item
+                and (not storage or other.fact.relation != "accepted_storage_choice")
+            ),
+        )
         from pdrd_analysis_service.domain.engineering_facts import (
             counted_storage_components,
         )
@@ -456,7 +466,72 @@ def _design_basis_questions(
                 missing_data=missing,
             )
         )
-    return tuple(result)
+    return _group_storage_questions(result, page_texts)
+
+
+def _group_storage_questions(checks, texts):
+    """Индексирует группы пожарного запаса по назначению, составу и условиям, без сложения объёмов."""
+    groups = defaultdict(list)
+    tags = defaultdict(set)
+    retained = []
+    for check in checks:
+        parts = check.calculation.get("storage_composition", [])
+        if check.property_key != "fire_storage_basis" or not parts:
+            retained.append(check)
+            continue
+        first = check.observations[0]
+        fact = first.fact
+        clause = fact.evidence_text.partition(fact.value_raw)[0]
+        system = {
+            tag.upper().replace("B", "В")
+            for tag in re.findall(
+                r"(?<![\w-])[ВB]\d+(?:[.-]\d+)?(?![\w-])", clause, re.I
+            )
+        }
+        location = tuple(
+            sorted(
+                re.findall(
+                    r"\b(?:площадк\w*|участк\w*|зон\w*|резервуар\w*|групп\w*|корпус\w*)\s+(?:№\s*)?(?:\d+[а-я]?|[А-Я])\b",
+                    clause,
+                )
+            )
+        )
+        # Не сводим самостоятельные площадки, марки и режимы к общему назначению.
+        named = normalize_label(
+            re.sub(r"\bпротивопожарного\s+", "", fact.identifier, flags=re.I)
+        )
+        if not re.search("пожар", fact.evidence_text, re.I) or len(system) > 1:
+            retained.append(check)
+            continue
+        volumes = defaultdict(int)
+        for part in parts:
+            volumes[(Decimal(part["volume_raw"].replace(",", ".")), part["unit"])] += (
+                part["count"]
+            )
+        stamp = re.search(
+            r"\b[\w./-]+-[\w.-]+\s+(?:\d+\s+)?Изм\.", texts.get(first.page, ""), re.I
+        )
+        section = stamp[0].split()[0] if stamp else ""
+        key = (
+            section,
+            named,
+            location,
+            scope_key(fact),
+            tuple(sorted(volumes.items())),
+            check.missing_data,
+        )
+        groups[key].append((check, system))
+        tags[key].update(system)
+    for key, items in groups.items():
+        if len(tags[key]) > 1:
+            retained.extend(c for c, _ in items)
+            continue
+        merged = {}
+        for check, _ in items:
+            for item in check.observations:
+                merged.setdefault(item.fact_id, item)
+        retained.append(replace(items[0][0], observations=tuple(merged.values())))
+    return tuple(retained)
 
 
 def _arithmetic_check(item: LocatedDocumentFact) -> EngineeringCheck | None:

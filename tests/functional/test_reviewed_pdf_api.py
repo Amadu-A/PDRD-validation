@@ -679,10 +679,36 @@ async def test_atomic_normative_basis_survives_review_codec_reopen_and_clickable
         )
         with fitz.open(stream=response.content, filetype="pdf") as document:
             text = "\n".join(page.get_text() for page in document)
-            assert "N-requirement-42" in text and "редакция 2025" in text
+            assert "N-requirement-42" not in text and "редакция 2025" in text
             assert "п. 4.2" in text and "Дословное исходное требование" in text
             links = [link.get("uri") for page in document for link in page.get_links()]
             assert (
                 f"https://pdrd.test/api/v1/normative/documents/{norm_id}/content#page=7"
                 in links
             )
+
+
+async def test_project_bundle_pins_approved_review_bytes_and_rejects_stale_revision(
+    pdf_flow, monkeypatch
+):
+    """Решения Review действуют и при запросе ZIP. Для старой ревизии выдачи нет."""
+    from fastapi.responses import Response
+    from pdrd_api_gateway.transport.http.routers import review
+
+    flow = pdf_flow
+    calls = []
+
+    async def bundle(container, job_id, revision, content, *, review_revision):
+        calls.append((revision, review_revision, content))
+        return Response(content=b"archive", media_type="application/zip")
+
+    monkeypatch.setattr(review, "project_bundle", bundle)
+    async with client(flow) as browser:
+        revision = await prepare(browser, flow, reject_first=False)
+        original = await pdf(browser, flow, revision)
+        endpoint = flow.pdf_endpoint + "?eq_revision=17"
+        stale = await browser.post(endpoint, json={"expected_revision": revision - 1})
+        assert stale.status_code == 409 and not calls
+        response = await browser.post(endpoint, json={"expected_revision": revision})
+        assert response.status_code == 200 and response.content == b"archive"
+        assert calls == [(17, revision, original.content)]

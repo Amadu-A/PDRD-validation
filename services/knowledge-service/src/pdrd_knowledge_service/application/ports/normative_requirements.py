@@ -3,6 +3,7 @@
 """Транзакционное хранилище поколений атомарного индекса в существующем каталоге."""
 
 from typing import Protocol
+from uuid import UUID
 
 from pdrd_knowledge_service.domain.normative_requirements import (
     NormativeRequirement,
@@ -64,6 +65,26 @@ class NormativeRequirementRepository(Protocol):
         self, generation_id: str, offset: int, limit: int
     ) -> list[dict]:
         """Читает полную воспроизводимую последовательность без similarity top-K."""
+        ...
+
+    async def find_clauses(
+        self,
+        section_id: UUID,
+        document_ids: tuple[UUID, ...],
+        references: tuple[tuple[str, str], ...],
+        limit: int,
+    ) -> list[dict]:
+        """Читает кандидатов только из активных поколений доступных документов."""
+        ...
+
+    async def find_topics(
+        self,
+        section_id: UUID,
+        document_ids: tuple[UUID, ...],
+        questions: tuple[str, ...],
+        limit: int,
+    ) -> list[tuple[str, dict]]:
+        """Ищет пункты по терминам темы в пределах выбранных активных редакций."""
         ...
 
     async def count_requirements(self, generation_id: str) -> int:

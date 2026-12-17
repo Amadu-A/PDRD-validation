@@ -3,6 +3,8 @@
 """Публикация полного аудита перед формированием компактного ответа страницы/стадии."""
 
 import asyncio
+import logging
+import time
 
 from pdrd_analysis_service.application.ports.normative_protocol import (
     NormativeProtocolUnavailable,
@@ -21,6 +23,7 @@ async def publish_independent(
         raise NormativeProtocolUnavailable(
             "Хранилище полного протокола N-first не настроено."
         )
+    start = time.perf_counter()
     archive = await asyncio.to_thread(
         protocol_archive,
         document_id=str(document_id),
@@ -30,8 +33,17 @@ async def publish_independent(
         sources=result.sources,
         page_metrics=page_metrics,
     )
+    built = time.perf_counter()
     reference = await writer.save(
         archive=archive, check_cancellation=check_cancellation
+    )
+    logging.getLogger(__name__).info(
+        "nfirst_archive document_id=%s sources=%d nodes=%d build_ms=%.1f write_ms=%.1f",
+        document_id,
+        len(result.sources),
+        len(archive.get("nodes", [])),
+        (built - start) * 1000,
+        (time.perf_counter() - built) * 1000,
     )
     await check_cancellation()
     return {"requirement_plan": {**result.summary, "protocol": reference}}

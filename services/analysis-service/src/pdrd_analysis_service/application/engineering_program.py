@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from pdrd_analysis_service.application.evidence_audit import audit_findings_evidence
+from pdrd_analysis_service.application.finding_norms import question_for_check
 from pdrd_analysis_service.application.vision_execution import current_vision_execution
 from pdrd_analysis_service.domain.analysis import (
     DocumentContextSource,
@@ -107,17 +108,24 @@ def run_engineering_program(
             },
         }
     legacy_outcomes = Counter()
+    folded_sources = tuple(
+        (source, source.text.casefold()) for source in requirement_sources
+    )
+    conflicts_by_source = {}
+    for record in records:
+        if record.result == "source_conflict":
+            for identifier in record.source_ids:
+                conflicts_by_source.setdefault(identifier, []).append(record)
     for evidence in registry.evidence:
         if not program_evidence_eligible(evidence):
             continue
         item = evidence.observation
-        for source in requirement_sources:
-            # Не размножаем пустые сравнения всех строк со всеми нормами.
-            if (
-                item.fact.identifier
-                and item.fact.identifier.casefold() in source.text.casefold()
-                and item.fact.property_name.casefold() in source.text.casefold()
-            ):
+        identifier = item.fact.identifier.casefold()
+        if not identifier:
+            continue
+        prop = item.fact.property_name.casefold()
+        for source, folded in folded_sources:
+            if identifier in folded and prop in folded:
                 check = check_requirement(item, source)
                 covered_conflict = any(
                     record.result == "source_conflict"
@@ -126,7 +134,7 @@ def run_engineering_program(
                     and record.property_key == check.property_key
                     and {value.fact_id for value in record.observations}
                     == {item.fact_id}
-                    for record in records
+                    for record in conflicts_by_source.get(source.source_id, ())
                 )
                 if covered_conflict:
                     legacy_outcomes["covered_by_requirement_plan_conflict"] += 1
@@ -530,6 +538,12 @@ def program_findings(
                 status=status,
                 comment=comment,
                 evidence="; ".join(
+                    dict.fromkeys(
+                        item.fact.evidence_text for item in check.observations
+                    )
+                )
+                if check.property_key == "document_part_role"
+                else "; ".join(
                     f"стр. {item.page}: {item.fact.evidence_text}"
                     for item in check.observations
                 ),
@@ -539,6 +553,7 @@ def program_findings(
                 basis="",
                 basis_sources=selected_n,
                 experience_query="",
+                normative_query=question_for_check(check),
                 technical_assignment_source_ids=tuple(
                     source.source_id for source in selected_t
                 ),
@@ -561,6 +576,7 @@ def program_findings(
                 evidence_locations=tuple(
                     {
                         "source_id": source.source_id,
+                        "document_id": report.registry.document_id,
                         "page": source.page,
                         "fact_id": source.fact_id,
                         "text": source.evidence_text,
@@ -850,7 +866,7 @@ def audit_engineering_candidates(findings, report):
             status = "needs_review"
             label = "; ".join(
                 dict.fromkeys(
-                    f"{item.fact.row_label}: {item.fact.value_raw} {item.fact.unit_raw}"
+                    f"{item.fact.row_label.rstrip(' :')}: {item.fact.value_raw} {item.fact.unit_raw}"
                     for item in totals
                 )
             )

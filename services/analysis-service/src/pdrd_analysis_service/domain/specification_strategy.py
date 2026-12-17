@@ -20,7 +20,9 @@ def specification_strategy(item: dict) -> dict:
     elif re.search(r"резервуар|упор", name, re.I) and not serial:
         kind = "designed_structure"
     elif re.search(
-        r"труба|отвод|люк|фитинг|фланец|тройник|втулка|задвижка|гильз", name, re.I
+        r"\b(?:труба|отвод(?:ы|а|ов)?\b|люк|фитинг|фланец|тройник|втулка|задвижка|гильз)",
+        name,
+        re.I,
     ):
         kind = "standard_product"
     else:

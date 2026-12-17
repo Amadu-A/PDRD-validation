@@ -25,6 +25,7 @@ from pdrd_analysis_service.application.evidence_audit import (
     protected_evidence_question,
 )
 from pdrd_analysis_service.application.final_evidence import audit_final_findings
+from pdrd_analysis_service.application.finding_norms import record_review
 from pdrd_analysis_service.application.json_schemas import (
     build_finalization_schema,
 )
@@ -37,6 +38,7 @@ from pdrd_analysis_service.application.prompt_catalog import instruction
 from pdrd_analysis_service.application.prompts import (
     build_finalization_prompt,
 )
+from pdrd_analysis_service.application.sheet_evidence import verified_note_question
 from pdrd_analysis_service.application.use_cases.common import (
     build_basis,
     string_tuple,
@@ -61,6 +63,7 @@ from pdrd_analysis_service.domain.evidence_audit import (
     deterministic_table_discrepancy,
     diagnostic_language,
 )
+from pdrd_analysis_service.domain.structural_evidence import metered_resources
 
 _NORMATIVE_REFERENCE_PATTERN = re.compile(
     r"\b(?:ГОСТ|GOST|ПУЭ|PUE|СНиП|SNIP|СП)\b",
@@ -133,6 +136,10 @@ def _dedupe_normative_sources(
             key = (
                 "point_id",
                 source.point_id,
+                str(source.document_id or ""),
+                str(source.source_sha256 or ""),
+                str((source.atomic_requirement or {}).get("generation_id", "")),
+                str((source.atomic_requirement or {}).get("requirement_id", "")),
             )
         else:
             key = (
@@ -147,7 +154,7 @@ def _dedupe_normative_sources(
                 str(
                     source.chunk_index or "",
                 ),
-                source.text[:120],
+                source.text,
             )
 
         if key in seen:
@@ -214,6 +221,35 @@ def _fallback_recommendation(
     )
 
 
+def _complete_comment(item):
+    """Оставляет законченный тезис. Полная исходная запись доступна для аудита."""
+    text = re.sub(r"\bunfinished(?=\s+предложени)", "незавершённом", item.comment)
+    text = re.sub(r"(?<=[а-яёА-ЯЁ])::(?=\s)", ":", text)
+    if text.endswith(("(", "«", ",", " …")) or (
+        len(text) == 320 and not text.endswith((".", "?", "!"))
+    ):
+        parts = re.split(r"(?<=[.!?])\s+(?=[А-ЯЁ])", text)
+        if len(parts) > 1 and len(parts[0]) >= 24:
+            text = " ".join(parts[:-1])
+        elif (
+            item.evidence
+            and len(item.evidence) < 230
+            and item.evidence.endswith((".", "!", "?"))
+            and item.status == "needs_review"
+        ):
+            text = "Проверить запись в проекте. " + item.evidence
+    if text == item.comment:
+        return item
+    return replace(
+        item,
+        comment=text,
+        origin_assertions=(
+            *item.origin_assertions,
+            {"origin": "source_wording", "comment": item.comment},
+        ),
+    )
+
+
 def _safe_generated_text(
     *,
     generated: str,
@@ -242,7 +278,20 @@ def _safe_generated_text(
             )
         )
     )
-    if normalized_generated and not invented and not unfinished:
+    numbers = r"(?<!\d)[+-]?\d+(?:[.,]\d+)*"
+    new_numbers = set(re.findall(numbers, normalized_generated)) - set(
+        re.findall(numbers, fallback)
+    )
+    new_glyphs = set(re.findall(r"[\u3400-\u9fff]", normalized_generated)) - set(
+        fallback
+    )
+    if (
+        normalized_generated
+        and not invented
+        and not unfinished
+        and not new_numbers
+        and not new_glyphs
+    ):
         return normalized_generated
 
     normalized_fallback = fallback.strip()
@@ -463,7 +512,7 @@ def _is_protected_duplicate_review(finding: FindingDraft) -> bool:
 
 def _is_protected_factual_review(finding: FindingDraft) -> bool:
     """Сохраняет конкретное подозрение с проверенным исходным evidence, не объявляя его нарушением."""
-    if protected_evidence_question(finding):
+    if protected_evidence_question(finding) or verified_note_question(finding):
         return True
     if protected_table_question(finding) or verified_programmatic_check(finding):
         return True
@@ -577,6 +626,7 @@ class FinalizeFindings:
             ],
         ]
         | None = None,
+        normative_scope: dict | None = None,
     ) -> tuple[
         str,
         tuple[
@@ -783,6 +833,7 @@ class FinalizeFindings:
             for finding in findings
             if finding.status != "hypothesis"
             and not protected_evidence_question(finding)
+            and not verified_note_question(finding)
             and not protected_table_question(finding)
             and not verified_programmatic_check(finding)
             and not verified_equipment_check(finding)
@@ -894,6 +945,23 @@ class FinalizeFindings:
             )
         before_merge_count = len(final_items)
         final_items, post_rejected = audit_final_findings(final_items, findings)
+        drafts = {f.finding_id: f for f in findings}
+        incomplete = {
+            fid
+            for batch in batch_metrics
+            if batch.get("outcome") == "fallback"
+            for fid in batch.get("finding_ids", [])
+        }
+        final_items = tuple(
+            record_review(
+                _complete_comment(item),
+                drafts[item.finding_id],
+                raw_candidate_groups,
+                normative_scope,
+                incomplete=item.finding_id in incomplete,
+            )
+            for item in final_items
+        )
         rejected_findings.extend(post_rejected)
         merged_count = (
             pre_merged_count
@@ -1494,9 +1562,59 @@ class FinalizeFindings:
                 )
             )
         else:
-            # Backward-compatible fallback для старых fake responses
-            # и возможного in-flight legacy ответа.
             selected_normative = finding.basis_sources
+
+        # Редактор не является валидатором уже вычисленного доказательства.
+        protected = bool(finding.basis_sources) and verified_programmatic_check(finding)
+        if protected:
+            selected_normative = finding.basis_sources
+        # Отдельные пункты одной страницы могут регулировать разные виды учёта.
+        # Ограничение касается только предложенных редактором дополнений.
+        mismatched = set()
+        if selected_normative and not protected:
+            subjects = metered_resources(f"{finding.comment}\n{finding.evidence}")
+            if subjects:
+                existing = {s.source_id for s in finding.basis_sources}
+                mismatched = {
+                    s.source_id
+                    for s in selected_normative
+                    if s.source_id not in existing
+                    and (resources := metered_resources(s.text))
+                    and resources.isdisjoint(subjects)
+                }
+                selected_normative = tuple(
+                    s for s in selected_normative if s.source_id not in mismatched
+                )
+        kept_ids = {source.source_id for source in selected_normative}
+        transitions = [
+            {
+                "source_id": source.source_id,
+                "requirement_id": (source.atomic_requirement or {}).get(
+                    "requirement_id"
+                ),
+                "stage": "finalization",
+                "decision": "retained" if source.source_id in kept_ids else "rejected",
+                "reason": "verified_program"
+                if protected and source.source_id in kept_ids
+                else "editor_selection"
+                if source.source_id in kept_ids
+                else "different_metered_resource"
+                if source.source_id in mismatched
+                else "not_selected_as_proof",
+            }
+            for source in available_normative.values()
+        ]
+        if "normative_source_ids" in item:
+            transitions.extend(
+                {
+                    "source_id": sid,
+                    "stage": "finalization",
+                    "decision": "rejected",
+                    "reason": "outside_allowed_pool",
+                }
+                for sid in requested_normative_ids
+                if sid not in available_normative
+            )
 
         comment = str(
             item.get(
@@ -1512,7 +1630,10 @@ class FinalizeFindings:
             )
         ).strip()
 
-        if guard_normative_free_text:
+        if guard_normative_free_text or any(
+            row.get("origin") == "vlm" and row.get("observations")
+            for row in finding.origin_assertions
+        ):
             comment = _safe_generated_text(
                 generated=comment,
                 fallback=finding.comment,
@@ -1569,7 +1690,7 @@ class FinalizeFindings:
             if not has_customer_basis and finding.category != "document_consistency":
                 normalized_status = "needs_review"
 
-        if _is_protected_factual_review(finding):
+        if protected or _is_protected_factual_review(finding):
             comment = finding.comment
             recommendation = _fallback_recommendation(finding)
 
@@ -1577,6 +1698,7 @@ class FinalizeFindings:
             *finding.origin_assertions,
             {
                 "origin": "finalization_model_output",
+                "normative_transitions": transitions,
                 "finding_id": finding.finding_id,
                 "item": dict(item),
             },

@@ -4,6 +4,7 @@
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -24,6 +25,11 @@ from pdrd_knowledge_service.application.use_cases.normative_sections import (
 from pdrd_knowledge_service.domain.normative_catalog import (
     CatalogArea,
     IndexingStatus,
+)
+from pdrd_knowledge_service.domain.normative_references import (
+    clause_candidates,
+    explicit_references,
+    topic_words,
 )
 from pdrd_knowledge_service.domain.search import (
     NormativeSearchResult,
@@ -356,11 +362,81 @@ class SearchNormative:
             )
         )
 
+        groups_by_query = {
+            query: self._merge_points((points,))
+            for query, points in groups_by_query.items()
+        }
+        # Ограничиваем поиск текущей выборкой N. Пользовательские пакеты и опыт не смешиваем.
+        if scope is not None and expected_area is CatalogArea.NORMATIVE:
+            plans = {query: explicit_references(query) for query in unique_queries}
+            references = tuple(
+                dict.fromkeys(pair for pairs in plans.values() for pair in pairs)
+            )
+            if references:
+                async with self.unit_of_work_factory() as uow:
+                    clauses = await uow.requirements.find_clauses(
+                        scope.section_id,
+                        scope.document_ids,
+                        references,
+                        self.max_sources,
+                    )
+                indexed = clause_candidates(clauses, str(scope.section_id))
+                for query, pairs in plans.items():
+                    direct = [
+                        point for pair in pairs for point in indexed.get(pair, ())
+                    ]
+                    if direct:
+                        # Векторный score не присваивается адресному совпадению.
+                        groups_by_query[query] = direct + groups_by_query[query]
+                logger.info(
+                    "normative_exact references=%d matched=%d rows=%d",
+                    len(references),
+                    len(indexed),
+                    len(clauses),
+                )
+
+            topics = tuple(
+                q
+                for q, refs in plans.items()
+                if not refs and len(set(re.findall(r"[а-яё]{3,}", q.casefold()))) >= 3
+            )
+            if topics:
+                # Только групповой поиск. Оставляем место семантическим результатам.
+                subjects = {q: topic_words(q) for q in topics}
+                async with self.unit_of_work_factory() as uow:
+                    matches = await uow.requirements.find_topics(
+                        scope.section_id,
+                        scope.document_ids,
+                        tuple(dict.fromkeys(subjects.values())),
+                        min(5, self.max_sources // 2),
+                    )
+                by_topic = {q: {} for q in subjects.values()}
+                for query, row in matches:
+                    for points in clause_candidates(
+                        [row], str(scope.section_id)
+                    ).values():
+                        for point in points:
+                            by_topic[query].setdefault(point.point_id, point)
+                for query, subject in subjects.items():
+                    exact = by_topic[subject]
+                    if exact:
+                        groups_by_query[query] = [
+                            *exact.values(),
+                            *(
+                                p
+                                for p in groups_by_query[query]
+                                if p.point_id not in exact
+                            ),
+                        ]
+                logger.info(
+                    "normative_topics topics=%d matches=%d", len(topics), len(matches)
+                )
+
         results = tuple(
             NormativeSearchResult(
                 queries=(query,),
                 sources=self._build_sources(
-                    points=self._merge_points((groups_by_query[query],)),
+                    points=groups_by_query[query][: self.max_sources],
                     source_prefix=source_prefix,
                 ),
                 embedding_model=self.embedding_model,
@@ -836,6 +912,9 @@ class SearchNormative:
         return NormativeSource(
             source_id=f"{source_prefix}{index}",
             point_id=point.point_id,
+            atomic_requirement=payload.get("atomic_requirement")
+            if point.score == 0.0
+            else None,
             score=round(
                 point.score,
                 4,

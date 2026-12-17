@@ -4,9 +4,12 @@
 
 import hashlib
 import json
+import logging
 import re
+import zlib
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 import httpx
@@ -17,6 +20,23 @@ from pdrd_analysis_service.application.ports.normative_requirements import (
 )
 
 
+def _map_text(value, transform):
+    """Преобразует только строковые значения JSON без изменения ключей, чисел и null."""
+    if isinstance(value, str):
+        return transform(value)
+    if isinstance(value, dict):
+        return {key: _map_text(item, transform) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_map_text(item, transform) for item in value]
+    return value
+
+
+def _restore_snapshot(payload: bytes) -> tuple[dict, ...]:
+    """Распаковывает собственные байты, оставляя строки общими, а списки и объекты раздельными."""
+    strings, encoded = json.loads(zlib.decompress(payload))
+    return tuple(_map_text(row, lambda index: strings[int(index)]) for row in encoded)
+
+
 @dataclass(frozen=True, slots=True)
 class HttpNormativeRequirementsReader:
     """Использует существующий Knowledge API, не изменяя каталог или shared runtime."""
@@ -24,6 +44,42 @@ class HttpNormativeRequirementsReader:
     base_url: str
     timeout_seconds: float = 30.0
     transport: httpx.AsyncBaseTransport | None = None
+
+    _versions: OrderedDict = field(
+        default_factory=OrderedDict, init=False, repr=False, compare=False
+    )
+
+    def _remember(self, key, rows):
+        """Изолирует снимок от изменяемых словарей потребителя, ограничивает память экземпляра."""
+        limit = 48 * 1024 * 1024
+        # Сжатие повторяющихся фрагментов позволяет не вытеснять весь раздел одним томом.
+        # Строки заменяем строковыми индексами только внутри закрытого снимка.
+        # Не сериализуем сотни копий одного контекста статьи до сжатия.
+        strings = {}
+
+        def index(text):
+            return str(strings.setdefault(text, len(strings)))
+
+        compact = _map_text(rows, index)
+        raw = json.dumps(
+            (list(strings), compact), ensure_ascii=False, separators=(",", ":")
+        ).encode()
+        if len(raw) > 128 * 1024 * 1024:
+            return
+        payload = zlib.compress(raw, 1)
+        if len(payload) > limit:
+            return
+        self._versions[key] = payload
+        logging.getLogger(__name__).info(
+            "nfirst_cache action=store rows=%d bytes=%d cache_bytes=%d",
+            len(rows),
+            len(raw),
+            len(payload),
+        )
+        while (
+            sum(map(len, self._versions.values())) > limit or len(self._versions) > 32
+        ):
+            self._versions.popitem(last=False)
 
     async def load(
         self,
@@ -36,8 +92,14 @@ class HttpNormativeRequirementsReader:
     ) -> AtomicNormativeDocument:
         """Не возвращает частичный корпус как полный при обрыве или смене поколения."""
         rows, seen = [], set()
+        shared_text = {}
+
+        def intern_text(text):
+            return shared_text.setdefault(text, text) if len(text) > 160 else text
+
         digest = hashlib.sha256()
         offset, manifest = 0, None
+        cache_key = None
         try:
             async with httpx.AsyncClient(
                 base_url=self.base_url,
@@ -194,7 +256,7 @@ class HttpNormativeRequirementsReader:
                         digest.update(b"\n")
                         rows.append(
                             {
-                                **row,
+                                **_map_text(row, intern_text),
                                 "generation_id": generation_id,
                                 "section_id": section_id,
                                 "status_evidence": data.get("status_evidence", []),
@@ -212,6 +274,43 @@ class HttpNormativeRequirementsReader:
                         raise NormativeRequirementsUnavailable(
                             "incomplete_atomic_pagination"
                         )
+                    if offset == 0:
+                        # До попадания в кеш всегда проверяются раздел, доступное поколение,
+                        # дата оценки, свидетельства статуса и первая страница действующего API.
+                        digest_id = (manifest.get("manifest") or {}).get(
+                            "requirements_digest"
+                        )
+                        cache_key = (
+                            hashlib.sha256(
+                                json.dumps(
+                                    [
+                                        section_id,
+                                        assessed_on,
+                                        manifest,
+                                        data.get("status_evidence_changed"),
+                                        data.get("historical_source"),
+                                        batch,
+                                        data.get("next_offset"),
+                                    ],
+                                    sort_keys=True,
+                                ).encode()
+                            ).digest()
+                            if digest_id and batch and data.get("next_offset")
+                            else None
+                        )
+                        cached = self._versions.get(cache_key)
+                        if cached is not None:
+                            self._versions.move_to_end(cache_key)
+                            await check_cancellation()
+                            logging.getLogger(__name__).info(
+                                "nfirst_cache action=hit generation=%s rows=%d",
+                                generation_id,
+                                data["count"],
+                            )
+                            return AtomicNormativeDocument(
+                                _restore_snapshot(cached),
+                                {**manifest, "assessed_on": assessed_on},
+                            )
                     offset = next_offset
                 if len(rows) != manifest["count"]:
                     raise NormativeRequirementsUnavailable(
@@ -225,6 +324,8 @@ class HttpNormativeRequirementsReader:
                     raise NormativeRequirementsUnavailable(
                         "atomic_requirements_digest_mismatch"
                     )
+                if cache_key is not None:
+                    self._remember(cache_key, rows)
                 return AtomicNormativeDocument(
                     tuple(rows), {**manifest, "assessed_on": assessed_on}
                 )

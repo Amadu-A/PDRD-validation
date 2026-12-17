@@ -146,6 +146,16 @@ function drawingReport(items) {
   });
 }
 
+test("номер карточки на всех листах не меняется из-за пропуска гипотез", (t) => {
+  setup(t);
+  const preceding = Array.from({ length: 26 }, (_, index) => ({
+    finding_id: "other-" + index, page: 1, status: index < 4 ? "hypothesis" : "needs_review",
+  }));
+  const report = drawingReport([...preceding, finding]);
+  const numbers = report.querySelectorAll(".analysis-result__annotation-number");
+  assert.deepEqual(numbers.map((node) => String(node.textContent)), ["23", "23"]);
+});
+
 test("карточка содержит конкретный текст и рабочие ссылки N/T/U/D без классификации", (t) => {
   setup(t);
   const item = { ...finding, comment: "Для помещения Б-012 указаны разные температуры: -37 и -35 °C.",

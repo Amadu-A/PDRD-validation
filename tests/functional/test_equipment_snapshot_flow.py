@@ -227,7 +227,7 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const context = {
   $json: input.current,
   $itemIndex: 0,
-  $input: { first: () => ({ json: input.current }) },
+  $input: { first: () => ({ json: input.current }), all: () => [{ json: input.current }] },
   $: (name) => ({
     first: () => ({ json: input.parents[name] }),
     all: () => [{ json: input.parents[name] }],
@@ -286,6 +286,8 @@ def test_eq_pdf_finding_reaches_normative_query_and_keeps_source_scope(
             {
                 "finding_id": "N-existing",
                 "experience_query": "Existing engineering fact",
+                "category": "normative_control",
+                "comment": "Проверить основание выбора защиты",
             },
         ],
     }
@@ -298,13 +300,15 @@ def test_eq_pdf_finding_reaches_normative_query_and_keeps_source_scope(
     )[0]["json"]
     eq_finding = merged["findings"][-1]
     assert eq_finding["status"] == status
-    prepared = _n8n(codes["Prepare Finding Normative Queries"], merged)["json"]
+    prepared = _n8n(codes["Prepare Finding Normative Queries"], merged)[0]["json"]
     items = prepared["normative_query_items"]
-    assert [item["finding_id"] for item in items] == [
-        "N-existing",
-        eq_finding["finding_id"],
-    ]
-    assert "выходное напряжение" in items[1]["query"] and "30 V" in items[1]["query"]
+    expected = ["N-existing"]
+    if status != "confirmed":
+        expected.append(eq_finding["finding_id"])
+        assert (
+            "выходное напряжение" in items[1]["query"] and "30 V" in items[1]["query"]
+        )
+    assert [item["finding_id"] for item in items] == expected
     eq_sources = [
         {
             "source_id": "raw-N",
@@ -330,8 +334,8 @@ def test_eq_pdf_finding_reaches_normative_query_and_keeps_source_scope(
     mapping = enriched["normative_candidates_by_finding"]
     assert mapping["T-empty-query"] == mapping["N-existing"] == []
     eq_norms = mapping[eq_finding["finding_id"]]
-    assert len(eq_norms) == int(has_normative_source)
-    if has_normative_source:
+    assert len(eq_norms) == int(has_normative_source and status != "confirmed")
+    if has_normative_source and status != "confirmed":
         assert eq_norms[0]["source_id"] == "NQ2_1"
     assert eq_finding["normative_source_ids"] == []
     assert eq_finding["equipment_documentation_source_ids"][0].startswith("EQ-")

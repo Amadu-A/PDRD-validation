@@ -7,7 +7,7 @@ import http.client
 import ipaddress
 import socket
 import ssl
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import Event
 from urllib.parse import urljoin, urlsplit
 
@@ -16,6 +16,7 @@ from pdrd_equipment_search_service.domain.diagnostics import (
     ReasonCode,
 )
 from pdrd_equipment_search_service.domain.equipment import DownloadedDocument
+from pdrd_equipment_search_service.infrastructure.active_requests import ActiveRequests
 
 
 class UnsafeDocumentUrlError(DocumentOperationError):
@@ -120,6 +121,10 @@ class SafeDocumentDownloader:
     max_bytes: int = 12_000_000
     max_redirects: int = 4
     timeout_seconds: float = 10.0
+    _active: ActiveRequests = field(
+        default_factory=ActiveRequests, init=False, repr=False, compare=False
+    )
+    _hosts: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     async def download(
         self,
@@ -128,6 +133,31 @@ class SafeDocumentDownloader:
         allow_http: bool = False,
         allowed_redirect_hosts: tuple[str, ...] = (),
     ) -> DownloadedDocument:
+        """Совмещает только загрузки с идентичными разрешениями на сеть и переходы."""
+        key = (url, allow_http, tuple(sorted(allowed_redirect_hosts)))
+        return await self._active.run(
+            key, lambda: self._limited(url, allow_http, allowed_redirect_hosts)
+        )
+
+    async def _limited(self, url, allow_http, allowed_redirect_hosts):
+        """Не отправляет более двух одновременных загрузок к исходному хосту."""
+        try:
+            host = urlsplit(url).hostname
+        except ValueError as error:
+            raise UnsafeDocumentUrlError("Недопустимый адрес документа.") from error
+        lock, count = self._hosts.get(host, (asyncio.Semaphore(2), 0))
+        self._hosts[host] = (lock, count + 1)
+        try:
+            async with lock:
+                return await self._fetch(url, allow_http, allowed_redirect_hosts)
+        finally:
+            count = self._hosts[host][1] - 1
+            if count:
+                self._hosts[host] = (lock, count)
+            else:
+                self._hosts.pop(host)
+
+    async def _fetch(self, url, allow_http, allowed_redirect_hosts):
         """Запускает блокирующий сетевой код вне event loop."""
         cancel_event = Event()
         try:

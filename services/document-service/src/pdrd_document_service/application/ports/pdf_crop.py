@@ -10,6 +10,10 @@ from pdrd_document_service.domain.pdf import PdfNormalizedBoundingBox
 class PdfCropRenderer(Protocol):
     """Координаты относятся к видимому повёрнутому листу 0..1000."""
 
+    def bounds(self, geometry: dict, region: PdfNormalizedBoundingBox) -> dict:
+        """Возвращает точные границы отрисованной области."""
+        ...
+
     def render(
         self,
         *,

@@ -264,7 +264,15 @@ export function createReviewController({
       // Полный текст остаётся актуальным после правки и серверного восстановления.
       const tooltipText = view.tooltipText;
       if (tooltipText) tooltipText.textContent = entry.text;
-      if (view.basisText) view.basisText.textContent = entry.normativeSection || "Не указано.";
+      // После ручной правки вывод модели о применимости к исходному тексту не переносим.
+      if (view.normative) view.normative.hidden = entry.edited;
+      if (view.basisText) {
+        view.basisText.textContent = entry.normativeSection || "";
+        if (view.basisText.parentElement) {
+          const structured = !entry.edited && view.normative?.dataset.reviewNormative === "address";
+          view.basisText.parentElement.hidden = !entry.normativeSection || structured;
+        }
+      }
 
       view.item.dataset.reviewDecision = entry.decision;
       view.item.dataset.reviewOrigin = entry.origin;
@@ -383,6 +391,7 @@ export function createReviewController({
       text,
       controls,
       tooltipText: item.querySelector("[data-review-tooltip-text]"),
+      normative: item.querySelector("[data-review-normative]"),
       basisText: item.querySelector("[data-review-tooltip-basis]") ?? item.querySelector("[data-review-basis-text]"),
     });
 

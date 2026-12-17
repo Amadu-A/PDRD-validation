@@ -97,3 +97,13 @@ async def test_actual_alarm_pdf_does_not_invent_manufacturer_or_search_ports(
     assert all(
         any(part.visual_regions for part in item.occurrences) for item in inventory
     )
+
+
+def test_complete_model_at_window_boundary_and_no_neighboring_interface():
+    """Ограничение контекста не превращает длинную марку в соседнюю модель."""
+    from pdrd_analysis_service.domain.equipment_identification import (
+        text_equipment_records,
+    )
+
+    phrase = "Установлен пожарный шкаф " + "а" * 175 + " ШПК-320Н\nПорт RS-485"
+    assert [r["model"] for r in text_equipment_records(phrase)] == ["ШПК-320Н"]

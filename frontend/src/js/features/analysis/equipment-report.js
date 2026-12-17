@@ -229,6 +229,12 @@ export function appendEquipmentReport(parent, initial, {
     inspectionBody.replaceChildren(element("h4", equipmentDisplayName(row)));
     inspectionBody.append(element("p", equipmentReason(row)));
     inspectionBody.append(element("p", `${EQ_ITEM_TYPES[row.item_type] || "Тип не установлен"}. ${EQ_STAGES[row.stage_status] || "Состояние поиска не сохранено"}.`));
+    for (const part of row.occurrences || []) {
+      if (!part.status) continue;
+      const outcome = ({ matched: "соответствует", mismatch: "расхождение", needs_review: "уточнить", not_checked: "не проверено" })[part.status] || part.status;
+      const reason = part.reason_code === "identity_uncertain" ? "не подтверждена идентификация" : EQUIPMENT_REASON_LABELS[part.reason_code];
+      inspectionBody.append(element("p", [`Лист ${part.page}`, part.object_ref, outcome, reason].filter(Boolean).join(" · ")));
+    }
     const candidates = row.candidates || [];
     inspectionBody.append(element("p", `Кандидатов: ${candidates.length}; просмотрено: ${candidates.filter((part) => part.download_status === "downloaded").length}; отклонено: ${candidates.filter((part) => part.inspection_status === "rejected").length}; сравнений: ${(row.comparisons || []).length}.`));
     for (const candidate of candidates) {
@@ -406,16 +412,47 @@ export function appendEquipmentReport(parent, initial, {
     message.textContent = "";
     if (!jobId) return;
     if (Number(search.revision) > 0 && !["queued", "running"].includes(search.status)) {
-      for (const [suffix, label, mediaType] of [["report.pdf", "Скачать отчёт EQ (PDF)", "application/pdf"], ["documents.zip", "Скачать документы EQ (ZIP)", "application/zip"]]) {
+      const exports = [["report.pdf", "Скачать отчёт EQ (PDF)", "application/pdf"]];
+      let edition;
+      const partial = search.status === "incomplete" && proposal?.bundle_status === "partial"
+        && Number(proposal.revision) === Number(search.revision);
+      if (search.status === "completed" || partial) {
+        if (partial) message.textContent = "Поиск завершён. Часть позиций не проверена. В архив войдут только подтверждённые паспорта.";
+        if (reviewCapabilities().canDownloadReview) {
+          edition = element("select");
+          edition.setAttribute("aria-label", "Редакция отчёта в комплекте");
+          const auto = element("option", "Автоматический отчёт"); auto.value = "auto";
+          const approved = element("option", "Утверждённый Review"); approved.value = "approved";
+          edition.append(auto, approved);
+          controls.append(edition);
+        }
+        exports.push(["documents.zip", partial ? "Скачать отчёт с паспортами (неполная проверка)" : "Скачать отчёт с паспортами", "application/zip"]);
+      } else {
+        message.textContent = "Проверка не завершена. Для этой версии комплект недоступен.";
+      }
+      for (const [suffix, label, mediaType] of exports) {
+        const revision = Number(search.revision);
         action(label, async () => {
-          const revision = Number(search.revision);
-          const response = await fetchImpl(`${base}/equipment-search/${suffix}?revision=${revision}`, {
-            credentials: "same-origin", cache: "no-store", signal: abort.signal,
-            headers: { ...guestAccessHeaders(jobId), Accept: mediaType },
-          });
+          const bundle = suffix.endsWith(".zip");
+          let url = `${base}/equipment-search/${suffix}?revision=${revision}${bundle ? "&include_report=true" : ""}`;
+          const options = { credentials: "same-origin", cache: "no-store", signal: abort.signal,
+            headers: { ...guestAccessHeaders(jobId), Accept: mediaType } };
+          if (bundle && edition?.value === "approved") {
+            const session = await request("/review");
+            if (!Number.isInteger(session.revision) || session.approved_revision !== session.revision) {
+              throw new Error("Сначала утвердите текущую редакцию Review.");
+            }
+            url = `${base}/reviewed-pdf?eq_revision=${revision}`;
+            options.method = "POST";
+            options.headers["Content-Type"] = "application/json";
+            options.body = JSON.stringify({ expected_revision: session.revision });
+          }
+          const response = await fetchImpl(url, options);
           if (!response.ok) throw new Error("Не удалось выгрузить эту версию EQ. Обновите результаты проверки.");
-          const blob = await response.blob(); const href = URL.createObjectURL(blob);
-          const link = element("a"); link.href = href; link.download = `eq-${jobId}-r${revision}.${suffix.endsWith("zip") ? "zip" : "pdf"}`;
+          const blob = await response.blob();
+          if (blob.type !== mediaType) throw new Error("Сервер вернул файл другого формата.");
+          const href = URL.createObjectURL(blob);
+          const link = element("a"); link.href = href; link.download = `eq-${jobId}-r${revision}${partial && bundle ? "-partial" : ""}.${suffix.endsWith("zip") ? "zip" : "pdf"}`;
           link.click(); setTimeout(() => URL.revokeObjectURL(href), 1000);
         });
       }

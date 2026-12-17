@@ -35,7 +35,19 @@ def explicit_project_dependencies(text: str, page: int) -> tuple[DocumentFact, .
         r"(?P<kind>таблице|приложении|разделе)\s+(?P<key>\d+(?:\.\d+)*)(?!\w|\.\d)"
     )
     content = re.sub(r"\s+", " ", text)
+    sections = iter(
+        re.finditer(
+            r"\bдля\s+объектов\s+((?:не)?производственного)\s+назначения\b",
+            content,
+            re.I,
+        )
+    )
+    heading = next(sections, None)
+    condition = ""
     for match in topic_reference.finditer(content):
+        while heading and heading.start() < match.start():
+            condition = heading[0].lower()
+            heading = next(sections, None)
         topic = match["topic"].strip()
         # Не переносим заголовок и предыдущее предложение в идентичность предмета.
         topic = re.split(r"[.:]", topic)[-1].strip()
@@ -54,6 +66,7 @@ def explicit_project_dependencies(text: str, page: int) -> tuple[DocumentFact, .
                 property_name="Адрес внутренней ссылки",
                 value_raw=target_kind + " " + match["key"],
                 relation="topic_reference",
+                scope_condition=condition,
             )
         )
     for pattern, definition in ((_REFERENCE, False), (_DEFINITION, True)):

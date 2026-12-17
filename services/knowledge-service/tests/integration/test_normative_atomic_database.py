@@ -87,6 +87,23 @@ async def test_real_generation_swap_failure_retry_status_and_cascade(monkeypatch
             document_id=document_id, generation_id=queued["generation_id"]
         )
         old_rows = (await catalog.list(document_id=document_id))["requirements"]
+        async with factory() as uow:
+            question = "насосы следует предусматривать резерв"
+            by_topic = await uow.requirements.find_topics(
+                section_id, (document_id,), (question, question), 5
+            )
+            assert any(
+                q == question
+                and row["clause"] == "5.1"
+                and row["source_sha256"] == source.sha256
+                for q, row in by_topic
+            )
+            assert not await uow.requirements.find_topics(
+                uuid4(), (document_id,), (question,), 5
+            )
+            assert not await uow.requirements.find_topics(
+                section_id, (uuid4(),), (question,), 5
+            )
         proof = await catalog.record_status(
             document_id=document_id, payload=proof_payload(), actor_id=ACTOR_ID
         )

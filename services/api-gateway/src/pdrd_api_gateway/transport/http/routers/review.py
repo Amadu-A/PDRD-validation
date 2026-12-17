@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pdrd_api_gateway.application.ports.review import ReviewRequestError
 from pdrd_api_gateway.core.container import ApplicationContainer
 from pdrd_api_gateway.transport.http.dependencies import get_container
+from pdrd_api_gateway.transport.http.project_bundle import project_bundle
 from pdrd_api_gateway.transport.http.request_actor import authenticated_actor
 from pdrd_api_gateway.transport.http.schemas.review import ReviewCommand, StrictCommand
 
@@ -127,6 +128,7 @@ async def reviewed_pdf(
     request: Request,
     command: StrictCommand,
     container: Annotated[ApplicationContainer, Depends(require_review_channel)],
+    eq_revision: int | None = None,
 ) -> Response:
     """Выдаёт PDF только текущей утверждённой редакции через закрытый канал."""
     if container.get_reviewed_pdf is None:
@@ -139,6 +141,14 @@ async def reviewed_pdf(
         )
     except ReviewRequestError as error:
         raise HTTPException(error.status_code, error.detail) from error
+    if eq_revision is not None:
+        return await project_bundle(
+            container,
+            job_id,
+            eq_revision,
+            document.content,
+            review_revision=command.expected_revision,
+        )
     return Response(
         content=document.content,
         media_type="application/pdf",

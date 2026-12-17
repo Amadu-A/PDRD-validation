@@ -8,6 +8,7 @@ from io import BytesIO
 
 from PIL import Image
 
+from pdrd_analysis_service.application.sheet import current_sheet
 from pdrd_analysis_service.domain.image_crop import ImageCrop
 
 
@@ -16,6 +17,13 @@ class PilImageCropper:
 
     async def crop(self, image_bytes: bytes, region: dict) -> ImageCrop:
         """Выносит декодирование и PNG-кодирование в рабочий поток."""
+        if (sheet := current_sheet.get()) is not None:
+            crops = await sheet.crops(
+                [{k: region[k] for k in ("x_min", "y_min", "x_max", "y_max")}]
+            )
+            if not crops:
+                raise ValueError("Исходный фрагмент недоступен.")
+            return crops[0]
         return await asyncio.to_thread(self._crop, image_bytes, region)
 
     @staticmethod

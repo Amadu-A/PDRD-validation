@@ -445,16 +445,9 @@ async def test_export_keeps_all_findings_and_marks_unlocated_on_page() -> None:
 
     assert "Исходные.pdf" in first_fields[("Пользовательские требования / документы")]
 
-    assert first_fields["Локализация"] == (
-        "PDF-аннотация размещена по найденной области на листе 14."
-    )
-
-    assert second_fields["Локализация"] == (
-        "Точное место автоматически "
-        "не локализовано. "
-        "PDF-аннотация размещена "
-        "на уровне листа 14."
-    )
+    assert "Локализация" not in first_fields
+    assert "Уверенность" not in first_fields
+    assert second_fields["Локализация"] == "Точное место на листе 14 не определено."
 
     assert cache.save_calls == 1
 

@@ -70,6 +70,19 @@ async def test_real_large_generation_batch_sizes_and_idempotent_insert(
         assert result["actual_count"] == ready["count"] > 200
         rows = await uow.requirements.list_requirements(ready["generation_id"], 0, 200)
         assert len({row["requirement_id"] for row in rows}) == 200
+        exact = await uow.requirements.find_clauses(
+            section_id,
+            (identifier,),
+            (("СП 99.13330.2026", "5.21"), ("СП 99.13330.2020", "5.20")),
+            2,
+        )
+        assert [row["clause"] for row in exact] == ["5.21"]
+        assert (
+            await uow.requirements.find_clauses(
+                uuid4(), (identifier,), (("СП 99.13330.2026", "5.21"),), 2
+            )
+            == []
+        )
         ordinals = list(
             await uow._session.scalars(
                 select(NormativeRequirementModel.ordinal)

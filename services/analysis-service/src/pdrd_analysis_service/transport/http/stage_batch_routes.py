@@ -21,6 +21,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, ValidationError
 
+from pdrd_analysis_service.application.equipment_pipeline import equipment_search_inputs
 from pdrd_analysis_service.application.normative_protocol import (
     compact_page_metrics,
     publish_independent,
@@ -546,8 +547,24 @@ async def understand_pages_stage(
         container.settings.pipeline.vlm_stage_concurrency,
     )
 
+    identities = equipment_search_inputs(
+        [
+            {
+                "page_number": item.page_number,
+                "facts": item.result.facts.model_dump(mode="json"),
+            }
+            for item, source in zip(result, request.items, strict=True)
+            if source.use_equipment_web_search
+        ]
+    )
+    logger.info(
+        "eq_search_plan job=%s pages=%d products=%d",
+        request.document_id,
+        len(result),
+        len(identities),
+    )
     return UnderstandPagesStageResponse(
-        items=result,
+        items=result, equipment_search_identities=identities
     )
 
 
@@ -906,7 +923,11 @@ async def finalize_stage(
         item: FinalizeStageItemRequest,
     ) -> FinalizeResponse:
         return await finalize_findings(
-            request=item.request,
+            request=item.request.model_copy(
+                update={"normative_corpus": request.normative_corpus}
+            )
+            if request.normative_corpus
+            else item.request,
             container=container,
         )
 

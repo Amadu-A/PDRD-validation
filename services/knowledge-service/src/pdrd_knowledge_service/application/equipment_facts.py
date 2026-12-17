@@ -13,7 +13,7 @@ from pdrd_knowledge_service.application.equipment_discrete_values import (
 )
 
 SCHEMA_VERSION = 1
-EXTRACTOR_VERSION = 10
+EXTRACTOR_VERSION = 11
 
 _PROPERTY_LABELS = {
     "outer_diameter": ("наружный диаметр", "outer diameter"),
@@ -396,6 +396,81 @@ def _scoped_lines(
     return result
 
 
+def _dimension_rows(source_id, number, text, model, variant):
+    """Читает размеры по отдельной строке модели и букве колонки, не смешивая L с L1."""
+    columns = {
+        "l": ("dimension_l", "Габарит L"),
+        "b": ("dimension_b", "Габарит B"),
+        "h": ("dimension_h", "Габарит H"),
+        "н": ("dimension_h", "Габарит H"),
+    }
+    heading = []
+    title = ""
+    for raw in text.splitlines()[:2000]:
+        cells = [cell.strip() for cell in raw[:8000].split("|")]
+        if cells[0].casefold() in {
+            "условное обозначение",
+            "обозначение",
+            "модель",
+            "model",
+        }:
+            heading = cells
+            title = raw[:600]
+            continue
+        if (
+            not heading
+            or len(cells) != len(heading)
+            or not cells[0]
+            or re.match(r"таблица\b", cells[0], re.I)
+        ):
+            heading = []
+            continue
+        if not _single_model_heading(cells[0], model, variant) or not _contains_exact(
+            cells[0], model
+        ):
+            continue
+        matched = {}
+        for index, label in enumerate(heading[1:], 1):
+            match = re.fullmatch(r"([LBHН])\s*,\s*(?:мм|mm)", label, re.I)
+            if match:
+                key, name = columns[match[1].casefold()]
+                matched.setdefault((key, name), []).append(index)
+        for (key, name), indexes in matched.items():
+            if len(indexes) != 1:
+                continue
+            index = indexes[0]
+            value = cells[index]
+            if not re.fullmatch(r"\d{1,7}(?:[.,]\d{1,4})?", value):
+                continue
+            stable = f"{source_id}|{number}|{key}|{title}|{raw}"
+            yield asdict(
+                ExtractedEquipmentFact(
+                    fact_id="EQF-" + sha256(stable.encode()).hexdigest()[:20],
+                    property_type=key,
+                    property_name=name,
+                    value_raw=value,
+                    unit_raw="мм",
+                    normalized_value={"value": value.replace(",", "."), "unit": "мм"},
+                    value_type="number",
+                    role="",
+                    current_type="",
+                    phase="",
+                    mode="",
+                    condition="",
+                    variant=variant,
+                    configuration="",
+                    document_source_id=source_id,
+                    page=number,
+                    table_title=title,
+                    row_label=cells[0],
+                    column_label=heading[index],
+                    snippet=f"{heading[index]}\n{raw[:1000]}",
+                    confidence=0.9,
+                    applicability="exact_model_line",
+                )
+            )
+
+
 def extract_equipment_facts(
     *,
     source_id: str,
@@ -411,6 +486,8 @@ def extract_equipment_facts(
     for page in pages[:40]:
         number = int(page.get("page", 0))
         text = str(page.get("text") or "")[:200_000]
+        if not reference_mode and number > 0:
+            extracted.extend(_dimension_rows(source_id, number, text, model, variant))
         scoped = (
             [
                 (line[:8000], "technical_reference", "", "", "")

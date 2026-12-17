@@ -69,9 +69,74 @@ def contains_identity(text: str, identifier: str) -> bool:
     )
 
 
+_INLINE_MARK = re.compile(
+    r"(?<![\w-])(?:[А-ЯЁA-Z]{2,6}\s+\d{1,4}[-–—]\d{1,4}|"
+    r"[А-ЯЁA-Z]{2,6}[-–—]\d{1,4}[А-ЯЁA-Z]?)(?![\w-])"
+)
+_INLINE_EQUIPMENT = re.compile(
+    r"\b(?:водомерн\w*\s+узл\w*|водосч[её]тчик\w*|сч[её]тчик\w*\s+воды|"
+    r"пожарн\w*\s+шкаф\w*|блок\w*\s+питания|извещател\w*)\b",
+    re.I,
+)
+
+
+def _inline_records(text):
+    """Читает перечисленные марки в пределах предложения, не добавляя окружение к исполнению."""
+    for phrase in re.split(r"(?<=[.!?])\s+|\n\s*\n", text):
+        term = _INLINE_EQUIPMENT.search(phrase)
+        if term is None:
+            continue
+        first = phrase.rfind("\n", 0, term.start()) + 1
+        if _EQUIPMENT.search(phrase[first:].lstrip()):
+            # Эту строку отдельно разбираем вместе с исполнением.
+            continue
+        fragment = phrase[term.start() :]
+        lines = fragment.splitlines()
+        for index, line in enumerate(lines[1:], 1):
+            if _EQUIPMENT.match(line.strip()) or _NON_EQUIPMENT.match(line.strip()):
+                lines = lines[:index]
+                break
+        evidence = "\n".join(lines)
+        for match in _INLINE_MARK.finditer(evidence):
+            # Ограничиваем дистанцию, не разрезая буквенно-цифровую марку на границе окна.
+            if match.start() > len(term.group()) + 180:
+                break
+            mark = match.group()
+            if re.fullmatch(r"RS[-–—]\d+", mark):
+                continue
+            if re.match(r"^(?:СП|ГОСТ|СНиП|РД|ФЗ|ТУ|ИОС|ISO|EN|DIN|ТМ)[\s-]", mark):
+                continue
+            # В свободном тексте шифр или ссылка на лист не являются товаром.
+            if re.search(
+                r"(?:шифр|проект|лист|черт[её]ж|том|код|см\.)\s*[:№]?\s*$",
+                evidence[: match.start()],
+                re.I,
+            ):
+                continue
+            yield {
+                "model": mark,
+                "variant": "",
+                "variant_kind": "none",
+                "manufacturer": "",
+                "equipment_type": term.group(),
+                "object_ref": "",
+                "article": "",
+                "evidence_text": evidence,
+                "visual_regions": [],
+                "parameters": [],
+                "confidence": 1.0,
+                "status": "needs_review",
+                "entity_kind": "equipment",
+                "model_status": "confirmed",
+                "manufacturer_status": "unknown",
+                "manufacturer_evidence_text": "",
+                "identification_reason": "manufacturer_unknown",
+            }
+
+
 def text_equipment_records(text: str) -> list[dict[str, Any]]:
     """Читает явно подписанные строки оборудования, сохраняя дословное доказательство."""
-    records = []
+    records = list(_inline_records(text))
     for line in text.splitlines():
         line = line.strip()
         if not _EQUIPMENT.search(line):

@@ -3,6 +3,7 @@
 """Исходный текст PDF и AutoCAD SHX с геометрией, без OCR и пользовательских замечаний."""
 
 import re
+from collections import Counter
 
 import fitz
 
@@ -44,9 +45,50 @@ def shx_spans(page: fitz.Page) -> list[dict]:
     )
 
 
-def native_text(page: fitz.Page, *, spans: list[dict] | None = None) -> str:
+def _separate_frame(page: fitz.Page, text: str) -> str:
+    """Выносит вертикальные реквизиты за абзацы только при отдельной полосе рамки."""
+    if page.rotation or not re.search(r"подп|инв\.|взам", text, re.I):
+        return text
+    lines = [
+        line
+        for block in page.get_text("dict", flags=0)["blocks"]
+        for line in block.get("lines", ())
+        if any(s["text"].strip() for s in line["spans"])
+    ]
+    frame, body = [], []
+    for line in lines:
+        value = "".join(s["text"] for s in line["spans"]).strip()
+        if (
+            abs(line["dir"][1]) > 0.98
+            and line["bbox"][2] <= page.rect.width * 0.12
+            and re.search(r"подп|инв\.?|взам|согласован", value, re.I)
+        ):
+            frame.append((line["bbox"][2], value))
+        else:
+            body.append(line["bbox"][0])
+    if not frame or not body or max(frame)[0] >= min(body):
+        return text
+    clip = fitz.Rect(page.rect)
+    clip.x0 = (max(frame)[0] + min(body)) / 2
+    main = page.get_text("text", sort=True, clip=clip)
+    result = page.get_text("text", flags=0, clip=clip) + "".join(
+        value for _, value in frame
+    )
+    # Пограничные глифы PDF не должны исчезать или удваиваться при отсечении полосы.
+    if Counter("".join(page.get_text("text", flags=0).split())) != Counter(
+        "".join(result.split())
+    ):
+        return text
+    return main.rstrip() + "\n[Рамка листа]\n" + "\n".join(value for _, value in frame)
+
+
+def native_text(
+    page: fitz.Page, *, spans: list[dict] | None = None, separate_frame: bool = False
+) -> str:
     """Добавляет все исходные SHX-подписи к обычному тексту, не переписывая PDF."""
     text = page.get_text("text", sort=True)
+    if separate_frame:
+        text = _separate_frame(page, text)
     spans = shx_spans(page) if spans is None else spans
     return text + ("\n" + "\n".join(span["text"] for span in spans) if spans else "")
 

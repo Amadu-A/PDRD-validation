@@ -4,6 +4,7 @@
 
 from typing import Any
 
+from pdrd_analysis_service.application.sheet import current_sheet
 from pdrd_analysis_service.domain.engineering_claims import REVIEW_REASON_CODES
 
 FINDING_CATEGORIES = (
@@ -471,6 +472,25 @@ def build_normative_check_schema(
         ],
     }
 
+    if (sheet := current_sheet.get()) and sheet.addresses:
+        finding = schema["properties"]["violations"]["items"]
+        finding["properties"]["observations"] = {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "address": {"type": "string", "enum": list(sheet.addresses)},
+                    "quote": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "ambiguous": {"type": "boolean"},
+                },
+                "required": ["address", "quote", "ambiguous"],
+            },
+        }
+        finding["required"].append("observations")
+        finding["properties"]["evidence"]["maxLength"] = 360
+        finding["properties"]["comment"]["maxLength"] = 320
     if not document_context_source_ids:
         finding = schema["properties"]["violations"]["items"]
         del finding["properties"]["document_context_source_ids"]

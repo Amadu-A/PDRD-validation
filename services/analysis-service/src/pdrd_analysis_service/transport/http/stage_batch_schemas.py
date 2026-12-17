@@ -64,6 +64,9 @@ class UnderstandPagesStageResponse(
     """Ordered результаты page-understanding stage."""
 
     items: list[UnderstandPagesStageItemResponse]
+    equipment_search_identities: list[dict] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     cancelled: bool = False
 
 

@@ -152,3 +152,67 @@ def test_mixed_public_and_private_dns_answers_are_rejected(monkeypatch) -> None:
     )
     with pytest.raises(safe_download.UnsafeDocumentUrlError):
         safe_download._target("https://maker.example/manual.pdf", allow_http=False)
+
+
+async def test_same_public_search_shared_only_while_active_and_not_cancelled_by_peer():
+    """Два задания разделяют только сетевую выдачу. Отмена одного не касается другого."""
+    import asyncio
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        calls.append(request)
+        entered.set()
+        await release.wait()
+        return httpx.Response(
+            200,
+            json={
+                "results": [{"url": "https://example.test/a.pdf", "title": "Паспорт"}]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        web = SearxngSearch(client, "http://searxng:8080")
+        first = asyncio.create_task(web.search("DRC-100B", 3))
+        second = asyncio.create_task(web.search("DRC-100B", 3))
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        assert len(await second) == 1
+        assert len(calls) == 1
+        assert len(await web.search("DRC-100B", 3)) == 1 and len(calls) == 2
+
+
+async def test_downloader_isolates_redirect_policies_and_bounds_parallel_host(
+    monkeypatch,
+):
+    """Один URL под разными политиками проверяется отдельно. Очередь хоста ограничена."""
+    import asyncio
+
+    active = peak = 0
+    calls = []
+
+    async def fake(self, url, allow_http, allowed_redirect_hosts):
+        nonlocal active, peak
+        calls.append((url, allowed_redirect_hosts))
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return url
+
+    monkeypatch.setattr(safe_download.SafeDocumentDownloader, "_fetch", fake)
+    client = safe_download.SafeDocumentDownloader()
+    url = "https://example.test/doc"
+    results = await asyncio.gather(
+        client.download(url),
+        client.download(url),
+        client.download(url, allowed_redirect_hosts=("cdn.example.test",)),
+        client.download(url + "2"),
+    )
+    assert results == [url, url, url, url + "2"] and len(calls) == 3
+    assert peak == 2 and not client._hosts

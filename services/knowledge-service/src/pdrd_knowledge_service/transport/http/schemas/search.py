@@ -139,6 +139,7 @@ class NormativeSourceResponse(BaseModel):
     chunk_index: int | str | None
 
     text: str
+    atomic_requirement: dict | None = None
 
 
 class UserPackageSourceResponse(BaseModel):

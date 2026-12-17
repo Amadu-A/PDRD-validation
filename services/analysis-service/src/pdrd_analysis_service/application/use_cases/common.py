@@ -15,6 +15,7 @@ from pdrd_analysis_service.application.json_schemas import (
     FINDING_SEVERITIES,
     FINDING_STATUSES,
 )
+from pdrd_analysis_service.application.sheet_evidence import check_observations
 from pdrd_analysis_service.domain.analysis import (
     FindingCategory,
     FindingSeverity,
@@ -431,7 +432,12 @@ def _origin_assertion(
     """Сохраняет исходное утверждение вместе с его собственными источниками и областью."""
     regions = candidate.get("visual_regions")
     return {
-        "origin": "vlm",
+        "origin": "cell_comparison" if candidate.get("__cell") else "vlm",
+        **(
+            {"observations": candidate["observations"]}
+            if candidate.get("observations")
+            else {}
+        ),
         "claim_type": str(candidate.get("claim_type") or ""),
         "candidate_id": candidate_key(candidate, page=page),
         "hypothesis_ids": list(string_tuple(candidate.get("hypothesis_ids"), limit=3)),
@@ -916,7 +922,9 @@ def select_violation_candidates(
             )
             if rejected_recommendations:
                 candidate["recommendation_draft"] = recommendation
-        false_claim = unsupported_engineering_claim(str(candidate.get("comment", "")))
+        false_claim = check_observations(candidate) or unsupported_engineering_claim(
+            str(candidate.get("comment", ""))
+        )
         if false_claim is not None:
             rejected_reasons.append(false_claim)
             outcomes.append(

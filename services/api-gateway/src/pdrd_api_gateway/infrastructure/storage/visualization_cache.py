@@ -26,7 +26,7 @@ class LocalFilesystemAnalysisVisualizationCache:
 
     _LOCATIONS_FILE = "locations.json"
 
-    _ANNOTATED_PDF_FILE = "annotated-v10.pdf"
+    _ANNOTATED_PDF_FILE = "annotated-v13.pdf"
 
     _LOCATIONS_SCHEMA_VERSION = 6
 

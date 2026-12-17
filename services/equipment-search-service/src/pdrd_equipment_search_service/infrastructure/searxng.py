@@ -4,11 +4,12 @@
 
 import asyncio
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 
 from pdrd_equipment_search_service.domain.equipment import SearchHit
+from pdrd_equipment_search_service.infrastructure.active_requests import ActiveRequests
 
 
 class SearchResults(tuple):
@@ -41,6 +42,9 @@ class SearxngSearch:
     timeout_seconds: float = 8.0
     max_attempts: int = 2
     backoff_seconds: float = 0.5
+    _active: ActiveRequests = field(
+        default_factory=ActiveRequests, init=False, repr=False, compare=False
+    )
 
     async def is_ready(self) -> bool:
         """Проверяет сетевую доступность shared без внешнего поискового запроса."""
@@ -54,6 +58,12 @@ class SearxngSearch:
         """Возвращает ссылки без использования snippet как доказательства."""
         if not query.strip() or limit < 1:
             return ()
+        return await self._active.run(
+            (self.base_url, query, limit), lambda: self._attempts(query, limit)
+        )
+
+    async def _attempts(self, query: str, limit: int) -> tuple[SearchHit, ...]:
+        """Один набор ограниченных повторов для одновременно ожидающих задач."""
         for attempt in range(self.max_attempts):
             try:
                 return await self._search_once(query, limit, attempt + 1)

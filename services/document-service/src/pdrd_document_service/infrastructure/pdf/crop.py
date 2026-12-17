@@ -19,6 +19,24 @@ class PyMuPdfCropRenderer:
 
     max_side: int = 2000
 
+    def bounds(self, geometry, region):
+        """Фактические края PNG после округления MuPDF наружу до пикселей."""
+        width, height = geometry["width"], geometry["height"]
+        clip = fitz.Rect(
+            region.x_min * width / 1000,
+            region.y_min * height / 1000,
+            region.x_max * width / 1000,
+            region.y_max * height / 1000,
+        )
+        scale = min(4.0, (self.max_side - 2) / max(clip.width, clip.height))
+        pixel = (clip * fitz.Matrix(scale, scale)).irect
+        return {
+            "x_min": pixel.x0 * 1000 / (width * scale),
+            "y_min": pixel.y0 * 1000 / (height * scale),
+            "x_max": pixel.x1 * 1000 / (width * scale),
+            "y_max": pixel.y1 * 1000 / (height * scale),
+        }
+
     def render(
         self,
         *,

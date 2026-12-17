@@ -159,6 +159,7 @@ def _normative_source_response(
         page=source.page,
         chunk_index=source.chunk_index,
         text=source.text,
+        atomic_requirement=source.atomic_requirement,
     )
 
 

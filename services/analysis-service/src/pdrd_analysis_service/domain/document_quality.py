@@ -15,6 +15,7 @@ from itertools import pairwise
 
 from pdrd_analysis_service.domain.document_context import (
     document_fact_from_mapping,
+    native_evidence_text,
     normalize_label,
 )
 from pdrd_analysis_service.domain.document_term_variants import (
@@ -40,7 +41,7 @@ _SDR = re.compile(
     re.I,
 )
 _NORM = re.compile(
-    r"\b(?:СП|ГОСТ(?:\s+Р)?|СНиП)\s+\d{1,5}(?:[.\-–]\d{1,9})+(?!\w|[.\-–]\d)", re.I
+    r"\b(?:СП|ГОСТ(?:\s+Р)?|СНиП)\s*\d{1,5}(?:[.\-–]\d{1,9})+(?!\w|[.\-–]\d)", re.I
 )
 _INTERVAL = re.compile(
     r"(?:не\s+(?:реже|позднее)|не\s+менее|один\s+раз|\d+\s+раз[а]?)\s+(?:в\s+)?\d*\s*(?:дн\w*|недел\w*|месяц\w*|год\w*|лет)|ежегодн\w*|ежемесячн\w*|еженедельн\w*",
@@ -283,6 +284,134 @@ def _lines(words):
     return sorted(result, key=lambda line: (line[1]["y_min"], line[1]["x_min"]))
 
 
+_YEAR = re.compile(r"[.\-–]((?:19|20)\d{2})$")
+_POINT = re.compile(r"\bп(?:ункт[аеу]?)?\.?\s*([\d.]+)\s*$", re.I)
+
+
+def _reference_key(code):
+    """Сохраняет состав шифра при переносах и отсутствии пробела после СП."""
+    return re.sub(r"\s+", "", code).upper().replace("–", "-")
+
+
+def _reference_context(text, match):
+    """Выделяет пункт и тему непосредственно возле ссылки, без соседней записи."""
+    point = _POINT.search(text[max(0, match.start() - 40) : match.start()])
+    after = text[match.end() : match.end() + 170]
+    words = set(
+        re.findall(r"[а-яё]{5,}", re.split(r"[;.!?]", after, maxsplit=1)[0].casefold())
+    )
+    return (point[1].rstrip(".") if point else "", words)
+
+
+def _edition_index(pages):
+    """Разделяет перечни нормативов и локальные расшифровки ссылок в тексте."""
+    index = defaultdict(list)
+    for page, text, _ in pages:
+        for match in _NORM.finditer(text):
+            if year := _YEAR.search(match[0]):
+                header = text[max(0, match.start() - 100) : match.start()]
+                listing = bool(
+                    re.search(r"перечень|нормативные ссылки|список", header, re.I)
+                )
+                index[_reference_key(match[0][: year.start()])].append(
+                    (year[1], page, listing, *_reference_context(text, match))
+                )
+    return index
+
+
+def resolved_edition_pair(
+    comment: str, page: int, texts: dict[int, str]
+) -> tuple[int, ...]:
+    """Сверяет две цитаты о пропущенном годе с оригиналами одного пункта на смежных листах."""
+    if not re.search(
+        r"без (?:указания )?года|год (?:издания )?не указан", comment, re.I
+    ):
+        return ()
+    if re.search(
+        r"отмен[её]|замен[её]|утратил|введ[её]н|расч[её]т|значени|величин|единиц",
+        comment,
+        re.I,
+    ):
+        return ()
+    refs = list(_NORM.finditer(comment))
+    short = [m for m in refs if not _YEAR.search(m[0])]
+    full = [m for m in refs if _YEAR.search(m[0])]
+    if not short or not full:
+        return ()
+    code = _reference_key(short[0][0])
+    if any(_reference_key(_YEAR.sub("", m[0])) != code for m in refs):
+        return ()
+    points = {_reference_context(comment, m)[0] for m in refs} - {""}
+    if len(points) != 1 or not all(
+        any(_reference_context(comment, m)[0] in points for m in group)
+        for group in (short, full)
+    ):
+        return ()
+    texts = {
+        p: native_evidence_text(text).split("[Рамка листа]")[0]
+        for p, text in texts.items()
+    }
+    editions = _edition_index((p, text, ()) for p, text in texts.items()).get(code, [])
+    years = {item[0] for item in editions}
+    if len(years) != 1 or years != {_YEAR.search(m[0])[1] for m in full}:
+        return ()
+    matches = []
+    for number in (page - 1, page, page + 1):
+        text = texts.get(number, "")
+        for m in _NORM.finditer(text):
+            if _reference_key(m[0]) != code:
+                continue
+            point, words = _reference_context(text, m)
+            if point in points:
+                matches.append((number, words))
+    if len(matches) != 1:
+        return ()
+    number, words = matches[0]
+    for _, other, _, point, terms in editions:
+        if (
+            abs(other - number) == 1
+            and page in (number, other)
+            and point in points
+            and len(words & terms) >= 2
+        ):
+            return tuple(sorted((number, other)))
+    return ()
+
+
+def _resolved_reference(page, text, match, editions):
+    """Пункт соседнего листа раскрывает только ту же ссылку при совпадении предмета."""
+    items = editions.get(_reference_key(match[0]), [])
+    if len({row[0] for row in items}) != 1:
+        return False
+    point, words = _reference_context(text, match)
+    if any(listing for _, _, listing, _, _ in items):
+        return True
+    if not point:
+        return any(
+            abs(page - other) <= 1 and not other_point
+            for _, other, _, other_point, _ in items
+        )
+    # Для нескольких пунктов в одном расчёте ищем явную связку через тот же
+    # предмет в соседнем абзаце. Не распространяем её на весь проект.
+    for local in _NORM.finditer(text, max(0, match.start() - 350), match.end() + 350):
+        if _reference_key(local[0]) != _reference_key(match[0]):
+            continue
+        nearby, terms = _reference_context(text, local)
+        if local.start() != match.start() and not (
+            {w[:6] for w in words} & {w[:6] for w in terms}
+        ):
+            continue
+        if any(
+            abs(page - other) <= 1
+            and nearby
+            and nearby == other_point
+            and len(terms & other_words) >= 2
+            for _, other, _, other_point, other_words in items
+        ):
+            return True
+    return False
+
+
 def document_quality_facts(pages):
     """Извлекает реквизиты, состав труб и буквальные повторы из доступного документа.
 
@@ -292,6 +421,7 @@ def document_quality_facts(pages):
     result = {page: [] for page, _, _ in pages}
     full_text = "\n".join(text for _, text, _ in pages)
     definitions = _defined_abbreviations(full_text)
+    editions = _edition_index(pages)
     paragraph_mentions = defaultdict(list)
     code_mentions = []
     anchors = []
@@ -387,16 +517,22 @@ def document_quality_facts(pages):
             )
         for match in _NORM.finditer(text):
             code = match[0]
-            tail = re.escape(re.sub(r"\s+", " ", code))
             if (
-                re.match(r"СП\s", code, re.I)
-                and not re.search(r"(?:[.\-–](?:19|20)\d{2})$", code)
+                re.match(r"СП", code, re.I)
+                and not _YEAR.search(code)
                 and not re.search(r"[-–]\d{2}$", code)
-                and not re.search(
-                    tail + r"[.\-–](?:19|20)\d{2}", re.sub(r"\s+", " ", full_text), re.I
-                )
+                and not _resolved_reference(page, text, match, editions)
             ):
-                result[page].append(_fact(page, "reference_edition", code, code))
+                # Идентификатор общий, буквальные цитаты и страницы остаются разными.
+                result[page].append(
+                    _fact(
+                        page,
+                        "reference_edition",
+                        code,
+                        code,
+                        identifier=re.sub(r"^СП", "СП ", _reference_key(code)),
+                    )
+                )
         for paragraph_index, paragraph in enumerate(_paragraphs(text), 1):
             normalized = normalize_label(paragraph)
             if (
@@ -555,13 +691,19 @@ def _document_codes(result, mentions, pages):
         for page, text, codes in manifests:
             if base + "-С" in codes:
                 role_codes.add(base)
+                excerpt = _manifest_excerpt(text, base + "-С")
                 result[page].append(
                     _fact(
                         page,
                         "document_part_role_reference",
                         "Текстовая часть",
-                        text,
+                        excerpt,
                         identifier=base,
+                        source_fragments=[
+                            {"page": page, "text": part}
+                            for part in excerpt.splitlines()
+                            if part.strip()
+                        ],
                     )
                 )
     for page, code, quote, box in mentions:
@@ -594,6 +736,17 @@ def _document_codes(result, mentions, pages):
             result[page].append(
                 _fact(page, "document_part_role", code, quote, regions=(box,))
             )
+
+
+def _manifest_excerpt(text, designation):
+    """Сохраняет точные заголовки и шифр для повторной проверки без соседних строк."""
+    fragments = [re.search(r"обозначение\s+наименование", text, re.I)]
+    fragments.extend(
+        re.search(rf"^[ \t]*{name}\s+часть[ \t]*$", text, re.I | re.M)
+        for name in ("Текстовая", "Графическая")
+    )
+    fragments.append(re.search(re.escape(designation), text))
+    return "\n".join(match[0].strip() for match in fragments if match)
 
 
 def _separate_part_headings(text):
@@ -643,7 +796,19 @@ def quality_checks(observations):
         elif rule == "table_caption" and _TABLE.fullmatch(fact.value_raw):
             values, reason = {}, "table_name_requires_review"
         elif rule == "reference_edition" and _NORM.fullmatch(fact.value_raw):
-            values, reason = {}, "reference_edition_requires_review"
+            groups[
+                (
+                    rule,
+                    (
+                        _reference_key(fact.value_raw),
+                        fact.scope_system,
+                        fact.scope_location,
+                        fact.scope_condition,
+                        fact.scope_operating_mode,
+                    ),
+                )
+            ].append(item)
+            continue
         elif rule == "repeated_word" and _REPEATED_WORD.fullmatch(fact.value_raw):
             values, reason = {}, "repeated_function_word"
         elif (
@@ -705,6 +870,19 @@ def quality_checks(observations):
             )
         )
     for (rule, _), members in groups.items():
+        if rule == "reference_edition":
+            result.append(
+                EngineeringCheck(
+                    "document_quality",
+                    "needs_review",
+                    members[0].fact.identifier,
+                    rule,
+                    tuple(members),
+                    "reference_edition_requires_review",
+                    {},
+                )
+            )
+            continue
         if (
             rule == "repeated_paragraph"
             and len(members) > 1
@@ -821,18 +999,24 @@ def quality_checks(observations):
             continue
         references = groups.get(("document_part_role_reference", code), ())
         if references:
-            for member in members:
-                result.append(
-                    EngineeringCheck(
-                        "document_quality",
-                        "needs_review",
-                        code,
-                        "document_part_role",
-                        (member, references[0]),
-                        "document_part_role_requires_review",
-                        {},
-                    )
+            # В пределах одного документа это один вопрос о составе тома.
+            # Сохраняем каждое физическое поле и каждую ссылку на состав.
+            def addresses(items):
+                """Упорядочивает исходные вхождения, в том числе повтор страницы."""
+                unique = {(item.page, item.fact_id): item for item in items}
+                return tuple(unique[key] for key in sorted(unique))
+
+            result.append(
+                EngineeringCheck(
+                    "document_quality",
+                    "needs_review",
+                    code,
+                    "document_part_role",
+                    (*addresses(members), *addresses(references)),
+                    "document_part_role_requires_review",
+                    {},
                 )
+            )
     if anchors:
         for item in groups.get(("instruction_scope", "scope"), ()):
             if _OTHER_SCOPE.search(item.fact.value_raw):
@@ -902,7 +1086,7 @@ def quality_wording(check):
         )
     if rule == "reference_edition":
         return (
-            f"В ссылке «{value}» не установлена однозначная редакция документа. "
+            f"В ссылке «{fact.identifier}» не установлена однозначная редакция документа. "
             "Уточнить полный шифр и год применённой редакции.",
             "Согласовать ссылку с перечнем нормативных документов проекта и проверить применимость редакции.",
         )

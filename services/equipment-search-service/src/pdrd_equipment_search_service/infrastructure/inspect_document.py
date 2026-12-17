@@ -205,6 +205,28 @@ class DocumentServiceInspector:
                 else "wrong_model",
                 vision_pages=family_pages,
             )
+        cover = pages[0][1] if pages else ""
+        kind = (
+            _pdf_kind(cover)
+            if document.media_type == "application/pdf"
+            else "product_page"
+        )
+        if kind == "passport" and not _contains_identifier(cover, identity.model):
+            # Ссылку в списке совместимых блоков нельзя считать паспортом самого блока.
+            foreign = re.search(
+                r"(?im)^[ \t]*(?:модель[ :]+)?[а-яa-z]{1,10}[-–][0-9][\w.\-–]+[ \t]*$",
+                cover,
+            )
+            if foreign:
+                return DocumentInspection(
+                    False,
+                    pages=pages,
+                    document_type=kind,
+                    reason="На титульном листе паспорта обозначено другое изделие.",
+                    reason_code=ReasonCode.MODEL_MISMATCH,
+                    applicability="wrong_model",
+                )
+            kind = "technical_document"
         manufacturer = identity.manufacturer
         profile_reader = getattr(self.catalog, "manufacturer_profiles", None)
         profiles = await profile_reader() if profile_reader is not None else ()
@@ -438,7 +460,24 @@ class DocumentServiceInspector:
             vision_pages=vision_pages,
             manufacturer_evidence=maker_evidence,
             manufacturer_evidence_page=maker_page,
-            document_type="product_page"
-            if document.media_type == "text/html"
-            else "technical_document",
+            document_type=kind,
         )
+
+
+def _pdf_kind(cover: str) -> str:
+    """Распознаёт вид по заголовку проверенного документа, независимо от имени файла."""
+    title = cover[:900].casefold()
+    if re.search(r"\b(?:каталог|catalog(?:ue)?)\b", title):
+        return "catalogue"
+    # На развороте обложка и последняя страница извлекаются в произвольном порядке.
+    if re.search(
+        r"(?im)^[ \t]*(?:технический[ \t]+)?(?:паспорт|passport)(?:[ \t]+изделия)?"
+        r"(?:[ \t]*\(руководство по эксплуатации\))?[ \t]*$",
+        cover[:12000],
+    ):
+        return "passport"
+    if re.search(r"\b(?:руководство|инструкция|manual)\b", title):
+        return "manual"
+    if re.search(r"\bdata\s*sheet\b|[-_]spec\b", title):
+        return "datasheet"
+    return "technical_document"

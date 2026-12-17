@@ -112,3 +112,155 @@ async def test_bundle_never_silently_loses_or_substitutes_documents(case):
         await ExportEquipmentBundle(
             Documents(), max_bytes=1 if case == "too_large" else 100_000_000
         ).execute(value, bundle=True)
+
+
+@pytest.mark.parametrize("review", [None, 9])
+async def test_project_bundle_is_revision_bound_and_passport_only(review):
+    """Два адреса одного паспорта, справочник и запрет тиражирования не создают четырёх файлов."""
+    data = proposal()
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text((20, 30), "EX-100")
+        original = pdf.tobytes()
+    documents = Documents(original)
+    rows = data["report"]["positions"]
+    rows[0]["document"].update(
+        document_type="passport",
+        trust_status="trusted",
+        sha256=sha256(original).hexdigest(),
+        final_url="https://test.example/doc?token=secret",
+    )
+    for key, extra in [
+        ("two", {}),
+        ("three", {"document_type": "manual"}),
+        ("four", {"redistribution_allowed": False}),
+    ]:
+        rows.append(
+            {
+                **rows[0],
+                "document": {**rows[0]["document"], "source_id": "EQ-" + key, **extra},
+            }
+        )
+    output = BytesIO()
+    await ExportEquipmentBundle(documents).write_project_bundle(
+        data, output, project_pdf=original, review_revision=review
+    )
+    with ZipFile(output) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["review_revision"] == review and manifest["revision"] == 8
+        assert archive.read("report.pdf") == original
+        files = [
+            name
+            for name in archive.namelist()
+            if name.startswith("passports/") and name.endswith(".pdf")
+        ]
+        assert len(files) == 1 and archive.read(files[0]) == original
+        assert documents.calls == ["EQ-used"]
+        assert [row["file"] for row in manifest["documents"]] == [
+            files[0],
+            files[0],
+            None,
+            None,
+        ]
+        assert "secret" not in json.dumps(manifest)
+        with fitz.open(stream=archive.read("eq-report.pdf"), filetype="pdf") as table:
+            assert "passports/" in "".join(page.get_text() for page in table)
+
+
+@pytest.mark.parametrize(
+    "case", ["incomplete", "cancelled", "running", "html", "wrong_sha", "limit"]
+)
+async def test_project_bundle_refuses_incomplete_or_corrupt_snapshot(case):
+    """Сбой, HTML с расширением PDF и другая редакция не выдают готовый комплект."""
+    data = proposal()
+    if case in {"incomplete", "cancelled", "running"}:
+        data["search"]["status"] = case
+    documents = Documents(b"<html>" if case == "html" else b"%PDF-1.7 manufacturer")
+    data["report"]["positions"][0]["document"].update(
+        document_type="passport",
+        trust_status="trusted",
+        sha256="0" * 64
+        if case == "wrong_sha"
+        else sha256(documents.content).hexdigest(),
+    )
+    with pytest.raises(ReviewRequestError):
+        await ExportEquipmentBundle(
+            documents, max_bytes=1 if case == "limit" else 10**7
+        ).write_project_bundle(data, BytesIO(), project_pdf=b"%PDF-report")
+
+
+@pytest.mark.parametrize(
+    "difference",
+    [
+        {"model": "ВСКМ 90-40"},
+        {"variant": "С"},
+        {"article": "01"},
+        {"manufacturer": "Другой"},
+        {"occurrences": [{"link_status": "candidate"}]},
+    ],
+)
+async def test_passport_never_applies_to_adjacent_variant_or_weak_occurrence(
+    difference,
+):
+    """Даже при exact_match старая запись с конфликтом исполнения не даёт файл."""
+    data = proposal()
+    row = data["report"]["positions"][0]
+    row["document"].update(
+        document_type="passport",
+        trust_status="trusted",
+        manufacturer="Завод",
+        model="ВСКМ 90-20",
+        variant="А",
+        article="001",
+    )
+    row.update(difference)
+    data["report"]["positions"] = [row]
+    output = BytesIO()
+    documents = Documents(b"%PDF-1.7 manufacturer")
+    await ExportEquipmentBundle(documents).write_project_bundle(
+        data, output, project_pdf=b"%PDF-report"
+    )
+    with ZipFile(output) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert (
+            manifest["positions"][0]["document"]["file_status"] == "identity_uncertain"
+        )
+        assert not documents.calls and not manifest["documents"]
+
+
+async def test_partial_bundle_only_for_finished_search_without_processing_error():
+    """Ненайденный паспорт не закрывает доступ к уже проверенным, но виден в PDF и JSON."""
+    data = proposal()
+    data["search"].update(
+        status="incomplete",
+        warning="",
+        identities=[{}, {}],
+        results=[{"status": "found"}, {"status": "not_found"}],
+    )
+    data["report"]["positions"][1].pop("document")
+    data["report"]["positions"][0]["document"].update(
+        document_type="passport", trust_status="trusted"
+    )
+    exporter = ExportEquipmentBundle(Documents(b"%PDF-1.7 manufacturer"))
+    output = BytesIO()
+    await exporter.write_project_bundle(data, output, project_pdf=b"%PDF-report")
+    with ZipFile(output) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert (
+            manifest["bundle_status"] == "partial"
+            and manifest["search_status"] == "incomplete"
+        )
+        assert len(manifest["positions"]) == 2 and len(manifest["documents"]) == 1
+        with fitz.open(stream=archive.read("eq-report.pdf"), filetype="pdf") as table:
+            assert "Неполная проверка" in table[0].get_text()
+    for patch in (
+        {"warning": "Ошибка обработки порции оборудования."},
+        {"results": [{"status": "found"}]},
+        {"status": "running"},
+        {"status": "cancelled"},
+    ):
+        with pytest.raises(ReviewRequestError):
+            await exporter.write_project_bundle(
+                {**data, "search": {**data["search"], **patch}},
+                BytesIO(),
+                project_pdf=b"%PDF-report",
+            )

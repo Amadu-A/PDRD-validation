@@ -39,7 +39,14 @@ async def run_search_job(service: "SearchJobService", job_id: UUID) -> None:
     generation = int(state.get("resume_count") or 0)
     new_generation = checkpoint.get("generation", 0) != generation
     if new_generation:
-        checkpoint = {"round": 0, "cursor": 0}
+        checkpoint = {
+            "round": 0,
+            "cursor": 0,
+            "phase_usage": {
+                key: {"pages": value.get("pages", 0)}
+                for key, value in checkpoint.get("phase_usage", {}).items()
+            },
+        }
     checkpoint["generation"] = generation
     results = list(state.get("results") or [])
     if len(results) != len(state["identities"]):
@@ -128,7 +135,7 @@ async def run_search_job(service: "SearchJobService", job_id: UUID) -> None:
                                     3,
                                     max(
                                         0,
-                                        policy.get("pages_per_model", 6)
+                                        min(3, policy.get("pages_per_model", 6))
                                         - phase_usage.get(str(index), {}).get(
                                             "pages", 0
                                         ),

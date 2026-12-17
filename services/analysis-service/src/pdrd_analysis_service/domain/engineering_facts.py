@@ -14,7 +14,8 @@ from pdrd_analysis_service.domain.document_context import (
 _PURPOSE = r"(?:водоснабжен(?:ия|ие)|водоотведен(?:ия|ие)|электроснабжен(?:ия|ие)|теплоснабжен(?:ия|ие))"
 _TAG = r"[A-ZА-Я]{1,3}\d{1,3}(?:-\d{1,3})?"
 _DECLARATION = re.compile(
-    rf"(?P<purpose>{_PURPOSE})\s*\(?\s*(?P<tag>{_TAG})(?![\w\d])", re.I
+    rf"(?<!\w)(?P<purpose>{_PURPOSE}|(?:противопожарный\s+)?водопровод)\s*\(?\s*(?P<tag>{_TAG})(?![\w-])",
+    re.I,
 )
 _LEGEND = re.compile(
     rf"(?<!\w)(?P<tag>{_TAG})\s+(?:сеть\s+)?(?:[а-я-]+\s+){{0,3}}(?P<purpose>{_PURPOSE})",
@@ -55,6 +56,26 @@ def counted_storage_components(text: str) -> tuple[dict, ...]:
     )
     if components:
         return components
+    # Сокращённая запись количества может иметь общую единицу у последнего слагаемого.
+    formula = re.search(
+        r"(?P<terms>\d+\s*[хx×*]\s*\d+(?:[.,]\d+)?(?:\s*м[³3])?"
+        r"(?:\s*\+\s*\d+\s*[хx×*]\s*\d+(?:[.,]\d+)?)+)\s*м[³3](?!\w)",
+        content,
+        re.I,
+    )
+    if formula and "резервуар" in content.casefold():
+        return tuple(
+            {
+                "count": int(m[1]),
+                "volume_raw": m[2],
+                "unit": "м³",
+                "evidence_text": formula[0],
+            }
+            for m in re.finditer(
+                r"(\d+)\s*[хx×*]\s*(\d+(?:[.,]\d+)?)", formula["terms"], re.I
+            )
+            if int(m[1]) > 0
+        )
     listed = re.search(
         r"резервуар\w*[^.!?]{0,90}?объ[её]мом\s+(?P<values>\d+(?:[.,]\d+)?\s*м[³3](?:\s*(?:,|и)\s*\d+(?:[.,]\d+)?\s*м[³3])+)",
         content,
@@ -357,7 +378,7 @@ def explicit_protection_choices(text: str) -> tuple[DocumentFact, ...]:
     # Перечень «два резервуара ... и один ...» задаёт тот же вид принятого
     # решения, что перечисление объёмов. Читаем реальную запись, не превращая
     # геометрический состав в полезный противопожарный запас.
-    for sentence in re.split(r"(?<=[.!?])\s+(?=[А-ЯЁ])", content):
+    for sentence in re.split(r"(?<=[.!?])\s+(?=[А-ЯЁ]|[а-я]\))", content):
         if not re.search(r"противопожар|пожаротушен", sentence, re.I):
             continue
         group = re.search(

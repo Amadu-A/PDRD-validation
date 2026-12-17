@@ -19,6 +19,7 @@ from pathlib import Path
 import fitz
 import httpx
 import pytest
+from pdrd_api_gateway.application.report_evidence import report_summary
 
 from tests.functional.test_review_api import CARD, UI_KEY
 from tests.functional.test_review_api import flow as flow
@@ -41,6 +42,15 @@ def review_browser_server(pdf_flow):
         source_mode="pdf_only",
         summary="Изолированная проверка Review",
     )
+    payload["findings"][0]["basis_sources"] = [
+        {
+            "document_id": str(f.job_id),
+            "source_file": "СП 1.pdf",
+            "page": 7,
+            "atomic_requirement": {"document_code": "СП 1", "clause": "2"},
+        }
+    ]
+    payload = report_summary(payload)
     visualization = asyncio.run(
         f.gateway.get_review_source.visualizations.execute(job_id=f.job_id)
     )
@@ -264,6 +274,14 @@ def test_real_pointer_geometry_survives_server_save_and_reload(
                 "Изменения сохранены на сервере и восстановятся после перезагрузки.",
                 exact=False,
             ).wait_for(state="attached", timeout=10000)
+            # При восстановлении Review исходная строка не дублирует адресную ссылку.
+            card = page.locator('[data-finding-report-card][data-finding-id="vlm:1"]')
+            citation = card.locator("[data-normative-citation]")
+            assert citation.count() == 1 and "п. 2" in citation.text_content()
+            assert card.locator("[data-review-basis-text]").evaluate(
+                "n=>n.parentElement.hidden"
+            )
+            assert "Возможное основание" in card.text_content()
             for selector, width, height, coordinates in expected:
                 actual = page.locator(selector).first.bounding_box()
                 assert (
@@ -290,6 +308,24 @@ def test_real_pointer_geometry_survives_server_save_and_reload(
             page.screenshot(
                 path=str(tmp_path / "review-geometry-restored.png"), full_page=True
             )
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.reload(wait_until="networkidle")
+            page.get_by_text(
+                "Изменения сохранены на сервере и восстановятся после перезагрузки.",
+                exact=False,
+            ).wait_for(state="attached", timeout=10000)
+            for selector, _, _, coordinates in expected:
+                assert (
+                    page.locator(selector).first.evaluate(
+                        "n=>[n.style.left,n.style.top,n.style.width,n.style.height]"
+                    )
+                    == coordinates
+                )
+            first = page.locator("[data-finding-report-card]").first
+            first.scroll_into_view_if_needed()
+            assert first.is_visible()
+            assert first.evaluate("n=>n.scrollWidth <= n.clientWidth + 1")
+            page.screenshot(path=str(tmp_path / "mobile.png"))
             assert not errors
         finally:
             browser.close()

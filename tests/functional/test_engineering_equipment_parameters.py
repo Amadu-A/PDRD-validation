@@ -122,3 +122,65 @@ def test_added_characteristics_do_not_truncate_existing_passport_records():
         pages=[{"page": 1, "text": text}],
     )
     assert len(facts) == 110
+
+
+def test_inline_models_select_only_the_matching_dimension_row():
+    """Два типоразмера в одном предложении и одном паспорте не обмениваются значениями."""
+    from pdrd_analysis_service.application.equipment_pipeline import (
+        equipment_search_inputs,
+    )
+    from pdrd_analysis_service.domain.equipment_identification import (
+        text_equipment_records,
+    )
+    from pdrd_knowledge_service.application.equipment_facts import (
+        extract_equipment_facts,
+    )
+
+    text = "Установлены водомерные узлы: ВСКМ 90-40 – на\nподаче и ВСКМ 90-20 – на циркуляции."
+    plan = equipment_search_inputs(
+        [{"page_number": 19, "equipment_identities": text_equipment_records(text)}]
+    )
+    assert [r["model"] for r in plan] == ["ВСКМ 90-40", "ВСКМ 90-20"]
+    assert not any(r["variant"] or r["manufacturer"] for r in plan)
+    assert not text_equipment_records("Пожарный шкаф установлен по документу СП 10-20.")
+    table = (
+        "Условное обозначение | | L, мм | L, 1 мм | Н, мм | B, мм\n"
+        "Декаст ВСКМ 90-20 | | 190 | 295 | 100 | 85\n"
+        "Декаст ВСКМ 90-40 | | 300 | 432 | 155 | 125\n"
+    )
+    for item, expected in zip(plan, ["300", "190"], strict=True):
+        facts = extract_equipment_facts(
+            source_id="EQ-source",
+            model=item["model"],
+            variant="",
+            pages=[{"page": 1, "text": table}],
+        )
+        assert len(facts) == 3
+        assert facts[0]["column_label"] == "L, мм" and facts[0]["value_raw"] == expected
+        assert all(item["model"] in f["row_label"] and f["page"] == 1 for f in facts)
+    for broken in [
+        table.replace("L, 1 мм", "L, мм"),
+        table.replace("190 | 295", "190"),
+    ]:
+        result = extract_equipment_facts(
+            source_id="EQ-source",
+            model="ВСКМ 90-20",
+            variant="",
+            pages=[{"page": 1, "text": broken}],
+        )
+        assert all(f["property_type"] != "dimension_l" for f in result)
+
+
+def test_dimension_l_is_not_l1_and_requires_length_units():
+    """Паспортная длина L сопоставима с длиной в других единицах, но L1 независима."""
+    from pdrd_analysis_service.domain.equipment import (
+        equipment_property_name,
+        equipment_value_key,
+    )
+
+    assert equipment_property_name("Габарит L") == "dimension_l"
+    assert not equipment_property_name("Габарит L1")
+    assert not equipment_property_name("Габаритная ширина B2")
+    reference = equipment_value_key("190", "мм", "dimension_l")
+    assert reference and reference == equipment_value_key("0,19", "м", "dimension_l")
+    assert not equipment_value_key("190", "В", "dimension_l")

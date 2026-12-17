@@ -12,6 +12,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
+from pdrd_analysis_service.application.sheet import current_sheet
 from pdrd_analysis_service.application.use_cases.common import (
     ViolationCandidateSelection,
 )
@@ -20,7 +21,12 @@ from pdrd_analysis_service.domain.document_context import native_evidence_text
 logger = logging.getLogger("uvicorn.error")
 
 _POSITION_IN_TEXT = re.compile(r"(?<![\w.])\d+(?:\.\d+){2,4}(?![\w]|\.\d)")
-_DUPLICATE_WORDS = re.compile(r"дублир\w*|повтор\w*", re.IGNORECASE)
+_DUPLICATE_WORDS = re.compile(
+    r"дублир\w*|повтор\w*|встреча\w*\s+(?:дважды|трижды)\b|(?:присвоен\w*|использу\w*|встреча\w*)"
+    r"\s+(?:(?:дважды|трижды)\s+)?(?:для\s+)?(?:двух|двум|тр[её]х|тр[её]м|нескольк\w*)"
+    r"\s+(?:разн\w+|различн\w+)\s+(?:элемент|объект|устройств|позици)\w*",
+    re.IGNORECASE,
+)
 _POSITION_WORDS = re.compile(
     r"позицион\w*|обозначен\w*|позици\w*|номер\w*", re.IGNORECASE
 )
@@ -76,7 +82,27 @@ def repeated_standalone_positions(
     if not _scheme_context(extracted_text, page_type):
         return ()
     counts: Counter[str] = Counter()
-    for raw_line in extracted_text.splitlines():
+    source_lines = extracted_text.splitlines()
+    sheet = current_sheet.get()
+    if sheet and sheet.addresses:
+        distinct = {}
+        for addr, r in sheet.addresses.items():
+            if r["kind"] == "callout" and r["quality"] == "read":
+                distinct[(r["text"], r.get("object_id") or addr)] = r["text"]
+        source_lines = list(distinct.values())
+    stamp_lines = 0
+    for raw_line in source_lines:
+        if re.search(
+            r"\b(?:подп(?:ись)?\.?|изм\.|№\s*док\w*)\s+дата\b", raw_line, re.I
+        ):
+            stamp_lines = 10
+        if stamp_lines:
+            stamp_lines -= 1
+            if re.search(
+                r"\b(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.(?:\d\d|\d{4})\b",
+                raw_line,
+            ):
+                continue
         line = raw_line.strip()
         for match in _POSITION_IN_TEXT.finditer(line):
             # PyMuPDF sort=True склеивает подписи разных объектов в одну
@@ -127,6 +153,22 @@ def _unverified_duplicate_tag(
 
 def _canonical_candidate(tag: str, count: int) -> dict[str, Any]:
     """Формулирует только доказанный текстом факт, не придумывая объекты."""
+    sheet = current_sheet.get()
+    observations = []
+    regions = []
+    if sheet:
+        for key, row in sheet.addresses.items():
+            if (
+                row["kind"] != "callout"
+                or row["quality"] != "read"
+                or row["text"] != tag
+            ):
+                continue
+            bounds = {k: round(v) for k, v in row["bbox"].items()}
+            if bounds["x_max"] <= bounds["x_min"] or bounds["y_max"] <= bounds["y_min"]:
+                continue
+            observations.append({"address": key, "quote": tag, "ambiguous": False})
+            regions.append({**bounds, "confidence": 1.0})
     return {
         "category": "marking",
         "severity": "warning",
@@ -144,7 +186,8 @@ def _canonical_candidate(tag: str, count: int) -> dict[str, Any]:
         "normative_source_ids": [],
         "technical_assignment_source_ids": [],
         "user_package_source_ids": [],
-        "visual_regions": [],
+        "visual_regions": regions,
+        **({"observations": observations} if observations else {}),
         "__duplicate_position_tag": tag,
     }
 
@@ -212,6 +255,7 @@ def recover_duplicate_positions(
                 "normative_source_ids",
                 "technical_assignment_source_ids",
                 "user_package_source_ids",
+                "document_context_source_ids",
             )
         ):
             candidates.append(dict(candidate))

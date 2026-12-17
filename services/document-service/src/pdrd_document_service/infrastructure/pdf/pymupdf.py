@@ -4,6 +4,7 @@
 
 import math
 import re
+from hashlib import sha256
 
 import fitz
 
@@ -22,6 +23,7 @@ from pdrd_document_service.domain.project_context import (
 )
 from pdrd_document_service.domain.specification import join_specification_pages
 from pdrd_document_service.infrastructure.pdf.native_text import native_text, shx_spans
+from pdrd_document_service.infrastructure.pdf.sheet_cache import SheetCache
 from pdrd_document_service.infrastructure.pdf.specification import extract_specification
 
 
@@ -53,10 +55,12 @@ class PyMuPdfReader:
         *,
         render_max_side: int,
         text_limit: int,
+        sheets: SheetCache | None = None,
     ) -> None:
         """Сохраняет ограничения extraction."""
         self._render_max_side = render_max_side
         self._text_limit = text_limit
+        self._sheets = sheets
 
     def get_page_count(
         self,
@@ -91,10 +95,13 @@ class PyMuPdfReader:
                 stream=content,
                 filetype="pdf",
             ) as document:
+                revision = sha256(content).hexdigest()
                 pages = tuple(
                     self._extract_page(
                         document[page_number - 1],
                         page_number=page_number,
+                        original=content,
+                        revision=revision,
                         include_equipment_specification=include_equipment_specification,
                     )
                     for page_number in selected_pages
@@ -158,9 +165,17 @@ class PyMuPdfReader:
         page: fitz.Page,
         *,
         page_number: int,
+        original: bytes,
+        revision: str,
         include_equipment_specification: bool = False,
     ) -> PdfPage:
-        full_text = native_text(page)
+        # Удаляем только собственную разметку в открытой в памяти копии.
+        # Чужие подписи и CAD остаются, исходные bytes не меняются.
+        for annot in list(page.annots()):
+            if annot.info.get("subject") == "PDRD Validation":
+                page.delete_annot(annot)
+        spans = shx_spans(page)
+        full_text = native_text(page, spans=spans, separate_frame=True)
         text = _compact_native_text(full_text)[: self._text_limit].strip()
         specification = (
             extract_specification(page, page_number, full_text)
@@ -170,12 +185,24 @@ class PyMuPdfReader:
 
         text_words = self._extract_text_words(
             page,
+            spans,
         )
 
         rendered_png = self._render_page(
             page,
         )
 
+        drawings = page.get_drawings()
+        if self._sheets is not None:
+            rendered_png = self._sheets.store(
+                original,
+                revision,
+                page,
+                page_number,
+                rendered_png,
+                spans=spans,
+                drawings=drawings,
+            )
         return PdfPage(
             number=page_number,
             page_type=classify_page(
@@ -198,18 +225,18 @@ class PyMuPdfReader:
             rendered_png=rendered_png,
             text_words=text_words,
             equipment_specification=specification,
-            graphic_lines=self._extract_graphic_lines(page),
+            graphic_lines=self._extract_graphic_lines(page, drawings),
         )
 
     @staticmethod
-    def _extract_graphic_lines(page: fitz.Page) -> tuple[dict, ...]:
+    def _extract_graphic_lines(page: fitz.Page, drawings: list) -> tuple[dict, ...]:
         """Читает прямые PDF-пути для проверки выносок в системе координат слов.
 
         Мелкие штрихи шрифта не используются как линии привязки. Текст, исходное
         изображение, факты и области при этом сохраняются без изменений.
         """
         result = []
-        for path_index, path in enumerate(page.get_drawings()):
+        for path_index, path in enumerate(drawings):
             if path.get("color") is None:
                 continue
             for item_index, item in enumerate(path["items"]):
@@ -250,6 +277,7 @@ class PyMuPdfReader:
     def _extract_text_words(
         self,
         page: fitz.Page,
+        spans: list | None = None,
     ) -> tuple[
         PdfTextWord,
         ...,
@@ -273,7 +301,7 @@ class PyMuPdfReader:
         first_shx_block = max((word[5] for word in raw_words), default=-1) + 1
         raw_words.extend(
             (*span["bbox"], span["text"], first_shx_block + index, 0, 0)
-            for index, span in enumerate(shx_spans(page))
+            for index, span in enumerate(shx_spans(page) if spans is None else spans)
         )
 
         result: list[PdfTextWord] = []

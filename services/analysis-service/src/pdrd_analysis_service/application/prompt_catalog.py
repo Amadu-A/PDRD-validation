@@ -81,6 +81,12 @@ def prompt_snapshot_digest() -> str | None:
     return _snapshot_digest.get()
 
 
+def instruction_available(prompt_id: str) -> bool:
+    """Старое задание не должно получить текст, отсутствующий в его снимке."""
+    current = _snapshot.get()
+    return prompt_id in (PROMPTS if current is None else current)
+
+
 def instruction(prompt_id: str, **values: object) -> str:
     """Подставляет данные буквально. Удалённые поля передаются отдельным блоком."""
     current = _snapshot.get()

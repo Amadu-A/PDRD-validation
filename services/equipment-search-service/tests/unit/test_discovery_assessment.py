@@ -355,3 +355,42 @@ async def test_checkpointed_download_is_reused_without_network_or_remaining_down
     assert budget.downloads_remaining == 0
     search.search.assert_not_awaited()
     download.download.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "title,expected,applicable",
+    [
+        ("Аккумулятор\nDR-24-4.5-BAT\nПАСПОРТ", "passport", False),
+        ("Installation Manual", "manual", True),
+        ("File Name:DRC-100-SPEC   2026", "datasheet", True),
+        ("DRC-100B\nПАСПОРТ (РУКОВОДСТВО ПО ЭКСПЛУАТАЦИИ)", "passport", True),
+    ],
+)
+async def test_real_cover_must_identify_the_product(title, expected, applicable):
+    """Совместимость с аккумулятором не подтверждает паспорт самого блока питания."""
+    pages = [
+        {"page": 1, "text": title},
+        {"page": 2, "text": "Совместим с MEAN WELL DRC-100B"},
+    ]
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"pages": pages})
+        )
+    ) as client:
+        result = await DocumentServiceInspector(client, "http://document").inspect(
+            EquipmentIdentity("MEAN WELL", "DRC-100B"),
+            DownloadedDocument(
+                b"%PDF-test", "https://maker.example/doc", "application/pdf"
+            ),
+        )
+    assert result.document_type == expected
+    assert result.applicable is applicable
+
+
+def test_address_ignores_tracking_but_not_model():
+    """Один и тот же URL не расходует бюджет дважды из-за параметров кампании."""
+    from pdrd_equipment_search_service.domain.discovery import url_fingerprint
+
+    key = url_fingerprint("https://Maker.example:443/a?b=1&model=2&utm_source=u#doc")
+    assert key == url_fingerprint("https://maker.example/a?model=2&b=1")
+    assert key != url_fingerprint("https://maker.example/a?model=3&b=1")

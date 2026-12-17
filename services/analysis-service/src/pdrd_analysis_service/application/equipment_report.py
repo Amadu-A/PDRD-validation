@@ -10,6 +10,37 @@ from pdrd_analysis_service.domain.equipment import (
 )
 
 
+def _occurrence_result(part, comparisons, document, code):
+    """Отделяет результат конкретной точки установки от общего статуса модели."""
+    checks = [
+        row for row in comparisons if row.get("occurrence_id") == part.occurrence_id
+    ]
+    status = "not_checked"
+    if part.link_status != "confirmed":
+        reason = "identity_uncertain"
+    elif not document.get("source_id"):
+        reason = code or "document_not_found"
+    elif document.get("trust_status") != "trusted" or document.get(
+        "revision_ambiguous"
+    ):
+        reason = code or "source_unverified"
+    elif not checks:
+        reason = (
+            "facts_unavailable" if part.parameters else "project_properties_missing"
+        )
+    elif any(row["status"] == "mismatch_candidate" for row in checks):
+        status, reason = "mismatch", "property_mismatch"
+    elif all(row["status"] == "matched" for row in checks):
+        status, reason = "matched", "property_match"
+    else:
+        status = "needs_review"
+        reason = next(
+            (row["reason_code"] for row in checks if row.get("reason_code")),
+            "conditions_not_comparable",
+        )
+    return asdict(part) | {"status": status, "reason_code": reason}
+
+
 def model_report(item: InventoryItem, result: dict, comparisons: list[dict]) -> dict:
     """Не выдаёт наличие документа или incomplete за подтверждённое нарушение."""
     document = result.get("document") or {}
@@ -67,6 +98,7 @@ def model_report(item: InventoryItem, result: dict, comparisons: list[dict]) -> 
         status = "no_data" if not comparisons else "incomplete"
         reason = "Справочник найден. Конкретная поставка и проектное обоснование не подтверждены."
     return {
+        "product_id": item.product_id,
         "identity": asdict(item) | {"occurrences": None},
         "manufacturer": result.get("resolved_manufacturer")
         or document.get("manufacturer")
@@ -93,7 +125,10 @@ def model_report(item: InventoryItem, result: dict, comparisons: list[dict]) -> 
         "manufacturer_site": result.get("manufacturer_site"),
         "comparisons": comparisons,
         "pages": sorted({part.page for part in item.occurrences}),
-        "occurrences": [asdict(part) for part in item.occurrences],
+        "occurrences": [
+            _occurrence_result(part, comparisons, document, code)
+            for part in item.occurrences
+        ],
     }
 
 
@@ -135,7 +170,22 @@ def _search_stage(result: dict) -> str:
 
 def report_statistics(models: list[dict], inventory: tuple[InventoryItem, ...]) -> dict:
     """Разделяет распознанные записи, уникальные модели и фактические операции."""
+    positions = [part for model in models for part in model.get("occurrences", [])]
     return {
+        "occurrence_pages": len({part["page"] for part in positions}),
+        "specification_occurrences": sum(
+            bool(part.get("source_row_ids")) for part in positions
+        ),
+        "checked_occurrences": sum(
+            part["status"] in {"matched", "mismatch"} for part in positions
+        ),
+        "unchecked_occurrences": sum(
+            part["status"] == "not_checked" for part in positions
+        ),
+        "review_occurrences": sum(
+            part["status"] == "needs_review" for part in positions
+        ),
+        "local_models": sum(row.get("search_status") == "local" for row in models),
         "recognized_records": sum(len(item.occurrences) for item in inventory),
         "unique_models": len(inventory),
         "searched_models": sum(
@@ -183,6 +233,12 @@ def position_report(models: list[dict], specification: dict) -> list[dict]:
             part
             for part in base.get("occurrences", [])
             if set(part.get("source_row_ids", [])) & set(item.get("row_ids", []))
+        ]
+        ids = {part.get("occurrence_id") for part in occurrences}
+        comparisons = [
+            value
+            for value in comparisons
+            if not value.get("occurrence_id") or value["occurrence_id"] in ids
         ]
         project_props = {
             equipment_property_name(str(parameter.get("property_name") or ""))
@@ -240,7 +296,14 @@ def position_report(models: list[dict], specification: dict) -> list[dict]:
                 "project_position": item.get("position", ""),
                 "quantity": item.get("quantity", ""),
                 "units": item.get("units", ""),
-                "pages": item.get("source_pages", []),
+                "pages": sorted(
+                    set(item.get("source_pages", []))
+                    | {
+                        n
+                        for part in occurrences
+                        if type(n := part.get("page")) is int and n > 0
+                    }
+                ),
                 "comparisons": comparisons,
                 "status": row_status,
                 "reason": row_reason,

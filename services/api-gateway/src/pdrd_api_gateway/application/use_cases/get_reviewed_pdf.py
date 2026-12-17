@@ -30,7 +30,7 @@ from pdrd_api_gateway.application.use_cases.get_analysis_job import GetAnalysisJ
 from pdrd_api_gateway.application.use_cases.reviewed_pdf_payload import reviewed_payload
 from pdrd_api_gateway.core.observability import log_execution_time
 
-RENDERER_VERSION = "reviewed-v4"
+RENDERER_VERSION = "reviewed-v7"
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +102,11 @@ class GetReviewedPdf:
             content = await self.cache.load(job_id=job_id, key=key)
             if content is None:
                 annotations, report = reviewed_payload(
-                    manifest, public_origin=self.public_origin
+                    manifest,
+                    public_origin=self.public_origin,
+                    result=await self.artifacts.load_result(
+                        document_id=manifest.document_id
+                    ),
                 )
                 content = await self.renderer.render(
                     pdf_content=original,
